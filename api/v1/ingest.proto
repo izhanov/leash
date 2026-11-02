@@ -1,0 +1,106 @@
+// Events from leashd to a collector. leashd batches events and pushes each
+// batch until the collector stores it.
+syntax = "proto3";
+
+package leash.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/izhanov/leash/api/v1;leashv1";
+
+service Ingest {
+  // Push stores one batch. On error leashd sends the same batch again, so the
+  // collector drops batches whose seq it has already stored.
+  rpc Push(PushRequest) returns (PushResponse);
+}
+
+message PushRequest {
+  Host host = 1;
+  // Random per leashd start; with seq it identifies a batch.
+  string instance_id = 2;
+  // Grows by one per batch.
+  uint64 seq = 3;
+  repeated Event events = 4;
+  // Events lost since leashd started: full ring buffer or full export queue.
+  uint64 dropped = 5;
+}
+
+message PushResponse {}
+
+message Host {
+  string machine_id = 1; // /etc/machine-id
+  string boot_id = 2;    // pids and session ids are unique within a boot
+  string hostname = 3;
+  string kernel = 4;     // uname -r
+  string arch = 5;       // amd64, arm64
+  string leashd_version = 6;
+}
+
+message Event {
+  google.protobuf.Timestamp time = 1;
+  // Agent session the process belongs to, assigned in the kernel when the
+  // agent is detected and inherited by its descendants.
+  uint64 session_id = 2;
+  uint32 pid = 3;
+  uint32 tid = 4;
+  uint32 ppid = 5;
+  uint32 uid = 6;
+  uint64 cgroup_id = 7;
+  string comm = 8;
+
+  oneof kind {
+    Exec exec = 10;
+    Fork fork = 11;
+    Exit exit = 12;
+    File file = 13;
+  }
+}
+
+message Exec {
+  string filename = 1;
+  repeated string args = 2;
+  // args holds only a prefix of argv; args_size is the full argv size.
+  bool args_truncated = 3;
+  uint32 args_size = 4;
+}
+
+message Fork {
+  uint32 child_pid = 1;
+}
+
+// A wait(2) status: either code or signal is meaningful.
+message Exit {
+  int32 code = 1;
+  int32 signal = 2;
+  bool core_dump = 3;
+}
+
+enum FileOp {
+  FILE_OP_UNSPECIFIED = 0;
+  FILE_OP_OPEN = 1;
+  FILE_OP_RENAME = 2;
+  FILE_OP_UNLINK = 3;
+  FILE_OP_MKDIR = 4;
+  FILE_OP_RMDIR = 5;
+  FILE_OP_CHMOD = 6;
+  FILE_OP_LINK = 7;
+  FILE_OP_SYMLINK = 8;
+}
+
+// Reported when the kernel checks the action, so it may still fail.
+message File {
+  FileOp op = 1;
+  string path = 2;
+  bool path_truncated = 3;
+  // rename, link: the new path; symlink: the link contents as written.
+  string target = 4;
+  bool target_truncated = 5;
+  // open: O_* names; rename: RENAME_* names.
+  repeated string flags = 6;
+  // mkdir, chmod: permission bits.
+  uint32 mode = 7;
+  uint32 dev_major = 8;
+  uint32 dev_minor = 9;
+  // 0 if the file does not exist yet: mkdir, symlink.
+  uint64 ino = 10;
+}
