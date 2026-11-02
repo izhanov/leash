@@ -2,26 +2,18 @@
 /* Process lifecycle: exec, fork, exit. Every other event is attributed to a
  * process from this tree. */
 
-#include "vmlinux.h"
-#include <bpf/bpf_helpers.h>
-#include <bpf/bpf_tracing.h>
-#include <bpf/bpf_core_read.h>
-#include "common.h"
+#include "leash.h"
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
+/* Process names that start tracking, written by Go. Keys are comm values,
+ * zero-padded to LEASH_COMM_LEN. */
 struct {
-	__uint(type, BPF_MAP_TYPE_RINGBUF);
-	__uint(max_entries, 16 << 20);
-} events SEC(".maps");
-
-/* Events lost because the ring buffer was full. Summed over CPUs in Go. */
-struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
-	__type(key, __u32);
-	__type(value, __u64);
-} drops SEC(".maps");
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 64);
+	__type(key, char[LEASH_COMM_LEN]);
+	__type(value, __u8);
+} track_comms SEC(".maps");
 
 /* An exec record is built here, then copied to the ring buffer at its real
  * size: reserve only takes a constant size. One slot per CPU, sized in Go.
@@ -37,8 +29,6 @@ struct {
 	__type(value, struct exec_buf);
 } exec_bufs SEC(".maps");
 
-#define EEXIST 17
-
 /* Processes whose exit is already reported, by tgid. Cleared when the pid is
  * reused by a new process. LRU: entries of long-gone processes get evicted. */
 struct {
@@ -53,30 +43,6 @@ const struct exec_event *unused_exec __attribute__((unused));
 const struct fork_event *unused_fork __attribute__((unused));
 const struct exit_event *unused_exit __attribute__((unused));
 
-static __always_inline void count_drop(void)
-{
-	__u32 zero = 0;
-	__u64 *n = bpf_map_lookup_elem(&drops, &zero);
-
-	if (n)
-		__sync_fetch_and_add(n, 1);
-}
-
-/* task must be current: uid and cgroup come from current-task helpers.
- * comm is the process name: a thread may have renamed itself. */
-static __always_inline void fill_header(struct event_header *h, __u32 type,
-					struct task_struct *task)
-{
-	h->time_ns = bpf_ktime_get_boot_ns();
-	h->cgroup_id = bpf_get_current_cgroup_id();
-	h->type = type;
-	h->pid = BPF_CORE_READ(task, tgid);
-	h->tid = BPF_CORE_READ(task, pid);
-	h->ppid = BPF_CORE_READ(task, real_parent, tgid);
-	h->uid = (__u32)bpf_get_current_uid_gid();
-	BPF_CORE_READ_STR_INTO(&h->comm, task, group_leader, comm);
-}
-
 SEC("tp_btf/sched_process_exec")
 int BPF_PROG(handle_exec, struct task_struct *p, pid_t old_pid,
 	     struct linux_binprm *bprm)
@@ -84,7 +50,16 @@ int BPF_PROG(handle_exec, struct task_struct *p, pid_t old_pid,
 	struct exec_buf *b;
 	struct exec_event *e;
 	unsigned long start, end;
-	__u32 cpu, size, len;
+	__u32 cpu, size, len, tgid;
+	char comm[LEASH_COMM_LEN];
+	__u8 one = 1;
+
+	/* comm is the new image's name now; the helper zero-pads it. */
+	bpf_get_current_comm(comm, sizeof(comm));
+	if (bpf_map_lookup_elem(&track_comms, comm)) {
+		tgid = BPF_CORE_READ(p, tgid);
+		bpf_map_update_elem(&tracked, &tgid, &one, BPF_ANY);
+	}
 
 	cpu = bpf_get_smp_processor_id();
 	b = bpf_map_lookup_elem(&exec_bufs, &cpu);
@@ -118,12 +93,17 @@ SEC("tp_btf/sched_process_fork")
 int BPF_PROG(handle_fork, struct task_struct *parent, struct task_struct *child)
 {
 	struct fork_event *e;
-	__u32 child_pid;
+	__u32 child_pid, parent_pid;
+	__u8 one = 1;
 
 	/* Thread creation fires this tracepoint too: only new processes matter. */
 	child_pid = BPF_CORE_READ(child, tgid);
 	if (BPF_CORE_READ(child, pid) != child_pid)
 		return 0;
+
+	parent_pid = BPF_CORE_READ(parent, tgid);
+	if (bpf_map_lookup_elem(&tracked, &parent_pid))
+		bpf_map_update_elem(&tracked, &child_pid, &one, BPF_ANY);
 
 	/* The pid may belong to a process that exited before. Clear it even if
 	 * the event is dropped, or this process's exit would be suppressed. */
@@ -153,12 +133,14 @@ int BPF_PROG(handle_exit, struct task_struct *p)
 	if (BPF_CORE_READ(p, signal, live.counter) != 0)
 		return 0;
 
+	tgid = BPF_CORE_READ(p, tgid);
+	bpf_map_delete_elem(&tracked, &tgid);
+
 	/* Threads that exit together can all see zero: the decrement and this
 	 * check are not atomic. A NOEXIST insert is, so only the first thread
 	 * reports. Any other error still reports: a duplicate beats a loss.
 	 * Compare as int: before 6.4 the verifier turns this helper into a
 	 * direct call to an int-returning map op, upper 32 bits not extended. */
-	tgid = BPF_CORE_READ(p, tgid);
 	if ((int)bpf_map_update_elem(&exit_reported, &tgid, &one, BPF_NOEXIST) == -EEXIST)
 		return 0;
 

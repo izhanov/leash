@@ -3,7 +3,8 @@ package sensor
 
 import "time"
 
-// Event is one decoded kernel event. Exactly one of Exec, Fork and Exit is set.
+// Event is one decoded kernel event. Exactly one of Exec, Fork, Exit and File
+// is set.
 type Event struct {
 	Time     time.Time `json:"time"`
 	Type     string    `json:"type"`
@@ -17,6 +18,7 @@ type Event struct {
 	Exec *Exec `json:"exec,omitempty"`
 	Fork *Fork `json:"fork,omitempty"`
 	Exit *Exit `json:"exit,omitempty"`
+	File *File `json:"file,omitempty"`
 }
 
 type Exec struct {
@@ -37,4 +39,16 @@ type Exit struct {
 	Code     int  `json:"code"`
 	Signal   int  `json:"signal,omitempty"`
 	CoreDump bool `json:"core_dump,omitempty"`
+}
+
+// File is an action on a file by a tracked process.
+type File struct {
+	Op   string `json:"op"` // "open"
+	Path string `json:"path"`
+	// PathTruncated means Path lost its leading components: the file was
+	// nested too deep or its path was too long.
+	PathTruncated bool     `json:"path_truncated,omitempty"`
+	Flags         []string `json:"flags,omitempty"`
+	Dev           string   `json:"dev"` // major:minor
+	Ino           uint64   `json:"ino"`
 }

@@ -110,11 +110,10 @@ func (s *Sensor) decode(raw []byte) (Event, error) {
 	switch h.Type {
 	case loader.EventExec:
 		var e loader.ExecEvent
-		n, err := binary.Decode(raw, binary.NativeEndian, &e)
+		args, err := decodeTail(raw, &e)
 		if err != nil {
-			return Event{}, fmt.Errorf("decode %T: %w", e, err)
+			return Event{}, err
 		}
-		args := raw[n:]
 		if len(args) != int(e.ArgsLen) {
 			return Event{}, fmt.Errorf("decode %T: %d bytes of argv, args_len is %d", e, len(args), e.ArgsLen)
 		}
@@ -141,6 +140,24 @@ func (s *Sensor) decode(raw []byte) (Event, error) {
 		}
 		ev.Type = "exit"
 		ev.Exit = waitStatus(e.ExitCode)
+	case loader.EventFileOpen:
+		var e loader.FileEvent
+		path, err := decodeTail(raw, &e)
+		if err != nil {
+			return Event{}, err
+		}
+		if len(path) != int(e.PathLen) {
+			return Event{}, fmt.Errorf("decode %T: %d bytes of path, path_len is %d", e, len(path), e.PathLen)
+		}
+		ev.Type = "file"
+		ev.File = &File{
+			Op:            "open",
+			Path:          string(path),
+			PathTruncated: e.PathTruncated != 0,
+			Flags:         openFlags(e.Flags),
+			Dev:           fmt.Sprintf("%d:%d", e.Dev>>20, e.Dev&0xfffff),
+			Ino:           e.Ino,
+		}
 	default:
 		return Event{}, fmt.Errorf("unknown event type %d", h.Type)
 	}
@@ -158,6 +175,16 @@ func decodeExact(raw []byte, v any) error {
 		return fmt.Errorf("decode %T: record is %d bytes, struct is %d", v, len(raw), n)
 	}
 	return nil
+}
+
+// decodeTail decodes the fixed part of a variable-size record into v and
+// returns the bytes that follow it.
+func decodeTail(raw []byte, v any) ([]byte, error) {
+	n, err := binary.Decode(raw, binary.NativeEndian, v)
+	if err != nil {
+		return nil, fmt.Errorf("decode %T: %w", v, err)
+	}
+	return raw[n:], nil
 }
 
 // splitArgs splits NUL-separated argv as in /proc/<pid>/cmdline.

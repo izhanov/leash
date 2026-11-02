@@ -62,6 +62,8 @@ const (
 	processMapEvents       = "events"
 	processMapExecBufs     = "exec_bufs"
 	processMapExitReported = "exit_reported"
+	processMapTrackComms   = "track_comms"
+	processMapTracked      = "tracked"
 	processProgHandleExec  = "handle_exec"
 	processProgHandleExit  = "handle_exit"
 	processProgHandleFork  = "handle_fork"
@@ -125,6 +127,8 @@ type processMapSpecs struct {
 	Events       *ebpf.MapSpec `ebpf:"events"`
 	ExecBufs     *ebpf.MapSpec `ebpf:"exec_bufs"`
 	ExitReported *ebpf.MapSpec `ebpf:"exit_reported"`
+	TrackComms   *ebpf.MapSpec `ebpf:"track_comms"`
+	Tracked      *ebpf.MapSpec `ebpf:"tracked"`
 }
 
 // processVariableSpecs contains global variables before they are loaded into the kernel.
@@ -160,6 +164,8 @@ type processMaps struct {
 	Events       *ebpf.Map `ebpf:"events"`
 	ExecBufs     *ebpf.Map `ebpf:"exec_bufs"`
 	ExitReported *ebpf.Map `ebpf:"exit_reported"`
+	TrackComms   *ebpf.Map `ebpf:"track_comms"`
+	Tracked      *ebpf.Map `ebpf:"tracked"`
 }
 
 func (m *processMaps) Close() error {
@@ -168,6 +174,8 @@ func (m *processMaps) Close() error {
 		m.Events,
 		m.ExecBufs,
 		m.ExitReported,
+		m.TrackComms,
+		m.Tracked,
 	)
 }
 

@@ -1,16 +1,18 @@
 //go:build linux
 
-// Command leashd is the leash node daemon. For now it loads the process
-// sensor and prints events to stdout as JSON lines; stats go to stderr.
+// Command leashd is the leash node daemon. For now it loads the sensors
+// and prints events to stdout as JSON lines; stats go to stderr.
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,6 +30,9 @@ func main() {
 }
 
 func run() error {
+	track := flag.String("track", "claude", "comma-separated process names whose file access to report, with their descendants")
+	flag.Parse()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -36,6 +41,12 @@ func run() error {
 		return err
 	}
 	defer objs.Close()
+
+	if names := splitList(*track); len(names) > 0 {
+		if err := objs.Track(names); err != nil {
+			return err
+		}
+	}
 
 	s, err := sensor.New(objs)
 	if err != nil {
@@ -53,6 +64,16 @@ func run() error {
 	})
 	logStats(s)
 	return err
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, f := range strings.Split(s, ",") {
+		if f = strings.TrimSpace(f); f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // reportStats logs loss counters whenever they change.
