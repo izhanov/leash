@@ -1,0 +1,7 @@
+# Main dev VM: Ubuntu 24.04, kernel 6.8 (fentry available on arm64).
+#   limactl start --name=leash-dev deploy/lima/leash-dev.yaml
+minimumLimaVersion: 2.0.0
+
+base:
+- template:_images/ubuntu-24.04
+- ./common.yaml

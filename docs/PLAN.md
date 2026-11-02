@@ -1,0 +1,330 @@
+# leash: план реализации
+
+> Мониторинг и контроль действий ИИ-агентов на серверах и в облаке через eBPF.
+> Статус: план после интервью 2026-11-02. Реализацию разбираем по шагам.
+
+## 1. Цели и позиционирование
+
+**Проблема.** ИИ-агенты (coding agents, кастомные агенты на LangGraph или Agent SDK,
+MCP-серверы) выполняют shell-команды, читают файлы и ходят в сеть от имени
+пользователя. Классический runtime security (Tetragon, Falco, Tracee, KubeArmor)
+видит syscalls, но не знает, что за ними стоит LLM и *почему* агент это сделал.
+
+**Чем leash отличается от них.**
+
+1. **Intent ↔ action.** Перехватываем LLM-трафик через TLS uprobes (промпты,
+   `tool_use`, ответы) и связываем решения модели с реальными syscalls: «модель
+   вызвала `Bash("curl … | sh")`» → `execve(curl)` → `connect(1.2.3.4:443)`.
+2. **Сессии агента.** Дерево процессов агента (shell, MCP-серверы, субагенты)
+   собирается в одну сессию с таймлайном.
+3. **Динамический контроль.** Человек в панели говорит «этому агенту нельзя
+   читать эти папки / запускать эти команды / ходить в эту сеть», и правило
+   действует через миллисекунды: политики хранятся данными в BPF maps,
+   программы не перезагружаются, агент не перезапускается.
+
+**Рядом с нами.** AgentSight (eunomia-bpf) уже делает перехват TLS, сессии и
+эвристическую корреляцию для рабочих станций; ActPlane той же команды делает
+YAML-политики с enforce. leash отличается динамическими политиками на каждого
+агента, упором на серверы и флот (DaemonSet/systemd, автодетект без запуска
+«под» сенсором), детерминированной корреляцией без LLM в горячем пути и
+открытым контрактом (protobuf, OTLP). Подробности: [prior-art.md](prior-art.md).
+
+**Принципы.**
+
+- Агент-агностичность: никакой инструментации кода агента, монитор *любого* процесса.
+- Контроль в реальном времени, но без сюрпризов: любое правило можно сначала
+  включить в режиме `audit` (только событие), потом переключить в `enforce`.
+- Приватность по умолчанию: контент промптов не покидает узел без явного opt-in.
+
+## 2. Зафиксированные решения
+
+| # | Решение | Выбор |
+|---|---------|-------|
+| D1 | Модель продукта | OSS-сенсор + коммерческий control plane (позже) |
+| D2 | Кого мониторим | Любой процесс, агентом его признаёт автодетект |
+| D3 | Режим | Observe + динамический enforce в MVP; политики — данные в BPF maps |
+| D4 | Окружения | Kubernetes, VM/bare metal, ephemeral sandboxes |
+| D5 | Стек | Go + `cilium/ebpf` (`bpf2go`), eBPF на C, CO-RE |
+| D6 | Минимальное ядро | Linux 5.15+ (BTF, ringbuf, BPF LSM) |
+| D7 | Выход MVP | JSON lines (stdout/файл) + OTLP. Своего бэкенда в MVP нет |
+| D8 | Детект агента | Автодетект по LLM egress |
+| D9 | Приватность | По умолчанию метаданные + tool calls; полный текст по opt-in, с редакцией секретов |
+| D10 | TLS в MVP | OpenSSL (динамический). Node/Bun после MVP |
+| D11 | Ресурсы | Соло, 6–8 недель на MVP |
+| D12 | Имя и место | `leash`, `~/evilmartians/leash` |
+| D13 | Лицензии | Userspace Apache-2.0, eBPF-код Dual BSD/GPL (нужно для GPL-only helpers) |
+| D14 | Dev-окружение | Lima на arm64-маке: `leash-dev` (Ubuntu 24.04, 6.8) + `leash-515` (Ubuntu 22.04, 5.15); x86_64 проверяем в CI |
+| D15 | Module path | `github.com/izhanov/leash` |
+| D16 | Бинарники | `leashd` (привилегированный демон-сенсор) + `leash` (CLI, клиент по gRPC через unix socket) |
+| D17 | Схема событий | protobuf с первого дня (`api/v1`), gRPC между `leash` и `leashd`, позже тот же контракт для control plane |
+| D18 | Архитектуры | amd64 + arm64 с первого дня; loader выбирает реализацию хука по возможностям ядра (fentry → kprobe) |
+| D19 | «Этот агент» | Селектор по лейблам (бинарник, хост, k8s workload) на все сессии группы + ограничения конкретной живой сессии |
+| D20 | Семантика правил | Ресурс (папка, файл, сеть) — основное, не обходится; инструмент (бинарник) — дополнительное, в UI помечено как обходимое |
+| D21 | Enforcer | Уровни по `leash probe`: BPF LSM (`-EPERM`) → SIGKILL; fanotify для решений в userspace |
+
+## 3. Архитектура
+
+```
+┌──────────────────────────── node ─────────────────────────────┐
+│ kernel                                                        │
+│  tracepoints: sched_process_exec/fork/exit                    │
+│  fentry/kprobe: security_file_open, tcp_connect, udp_sendmsg  │
+│  uprobes: SSL_write/SSL_read(_ex) в libssl / node / bun       │
+│  maps: tracked_pids (tgid → session_id), config, ringbuf      │
+│          │ ringbuf                                            │
+│ ─────────┼─────────────────────────────────────────────────── │
+│ leash-agent (Go, userspace)                                   │
+│  reader → enricher → session builder → LLM decoder            │
+│        (cgroup→pod/container)   (proc tree)  (HTTP/SSE,       │
+│                                               Anthropic/OpenAI)│
+│        → correlator (intent↔action) → policy engine (CEL)     │
+│        → redactor → exporters (JSONL, OTLP)                   │
+└───────────────────────────────────────────────────────────────┘
+```
+
+### 3.1 Kernel side
+
+- **Фильтрация в ядре.** Каждая программа первым делом проверяет `tracked_pids`
+  и для неотслеживаемых процессов сразу выходит. Это главный рычаг по overhead.
+  Исключение: probes, которые нужны для детекта (DNS, connect, TLS).
+- **Наследование сессии.** На `sched_process_fork` дочерний tgid получает
+  `session_id` родителя прямо в ядре, без гонки с userspace.
+- **События:** exec (argv, cwd, uid, cgroup id), exit (код), file open (path,
+  flags), connect (адрес, порт), DNS-запросы и ответы, TLS plaintext-чанки.
+- **Большие payload.** Промпты бывают сотни КБ. Шлём чанками по ~16 КБ в
+  ringbuf, сборка в userspace. Лимит на сессию настраивается.
+
+### 3.2 Автодетект агента (D8)
+
+1. Кэш DNS: какие IP получены резолвом LLM-доменов (`api.anthropic.com`,
+   `api.openai.com`, Bedrock/Vertex endpoints, список настраивается) +
+   локальные endpoints (Ollama `:11434`, vLLM).
+2. Процесс делает `connect` на такой IP или в TLS plaintext видно
+   `POST /v1/messages` / `/v1/chat/completions` / `/v1/responses` →
+   tgid помечается корнем сессии.
+3. Потомки, созданные *до* детекта, подбираются обходом `/proc`, новые
+   наследуются в ядре.
+4. Dev-утилита `leash run -- <cmd>` явно открывает сессию. Нужна для отладки
+   и тестов, основной механизм детекта она не заменяет.
+
+### 3.3 Перехват LLM-трафика (D10)
+
+| Рантайм | Где TLS | Подход | MVP |
+|---------|---------|--------|-----|
+| Python (httpx, requests) | `libssl.so` | uprobe по символам | да |
+| Node | OpenSSL статически в `node`, символы экспортированы | uprobe по символам в бинарнике | после MVP |
+| Bun (Claude Code native) | BoringSSL статически, символы могут быть стрипнуты | поиск offset по сигнатурам, таблица версий | после MVP |
+| Go | `crypto/tls` | uprobe на `(*Conn).Write/Read`, без uretprobe | нет |
+| Rust (rustls, Codex CLI) | inline, нет стабильных символов | неясно | нет |
+
+- fd TLS-потока берём трюком «вложенного syscall» (Pixie): флаг потока на входе
+  в `SSL_write/SSL_read`, fd из socket-syscall внутри. Без смещений `struct ssl`.
+- Протокол: в MVP только HTTP/1.1 (SDK по умолчанию). HTTP/2/HPACK после MVP.
+- Стриминг: SSE-ответы собираем в userspace в полноценные `message` и `tool_use`.
+- Адаптеры провайдеров: Anthropic Messages, OpenAI Chat Completions и Responses.
+- Референсы: `ecapture` (Go + cilium/ebpf, OpenSSL/BoringSSL offsets), Pixie.
+
+### 3.4 Корреляция intent ↔ action
+
+- Из ответа модели берём `tool_use{name, input}`, из следующего запроса
+  `tool_result`. Окно корреляции: от получения `tool_use` до отправки `tool_result`.
+- Все действия процессов сессии в этом окне привязываются к tool call.
+  Эвристики уточнения: совпадение команды из `Bash` input с argv `execve`,
+  путей из `Read/Write/Edit` с `file_open`.
+- Без intent (агент на Go или rustls) сессия и действия всё равно есть,
+  просто без привязки к решениям модели.
+
+### 3.5 Динамические политики (D3, D19–D21)
+
+**Модель.** Правило = (кто, что, над чем, режим): `agent selector | session` ×
+`read/write/exec/connect` × `папка | файл | бинарник | CIDR:порт` × `audit | enforce`.
+
+**Данные в ядре:**
+```
+tracked_pids : tgid       → session_id      (наследуется на fork)
+sessions     : session_id → agent_id        (назначает leashd по селекторам)
+policies     : agent_id   → inner map       (HASH_OF_MAPS)
+  inner      : {kind, dev, ino} | {cidr, port} → {verdict, mode, rule_id}
+```
+
+- **Папки:** на `file_open` обходим `dentry->d_parent` вверх (ограниченный
+  цикл, ≤32 уровня) и ищем `{agent_id, dev, ino}` каждого предка. Не обходится
+  через symlink, `..`, bind mount и chroot. Пути из панели leashd разрешает в
+  mount namespace агента (`/proc/<pid>/root/...`) и переразрешает при
+  пересоздании папок.
+- **Бинарники:** `{dev, ino}` исполняемого файла на exec. Простые токены argv
+  (первые N аргументов) в ядре, regex и сложное в userspace.
+- **Сеть:** LPM trie по CIDR + порт на `connect`.
+- **Атомарность:** новое правило строит новую inner map для agent_id, затем одна
+  запись во внешнюю map подменяет её целиком.
+
+**Enforcer по уровням** (выбор при старте по `leash probe`):
+
+| Уровень | Механизм | Агент видит | Где |
+|---|---|---|---|
+| 1 | BPF LSM → `-EPERM` | `Permission denied` | `lsm=...,bpf`; arm64 6.4+ |
+| 2 | fentry/kprobe + `bpf_send_signal(SIGKILL)` | процесс убит | везде |
+| + | fanotify `FAN_OPEN_PERM` / `FAN_OPEN_EXEC_PERM` | `EPERM` | везде, решение в userspace |
+
+**Быстрый и медленный путь.** Ядро: папки, бинарники, сеть, простые токены
+argv. Userspace: CEL, regex, stateful-цепочки («прочитал секрет → egress»);
+реакция через fanotify или SIGKILL.
+
+**Управление.** gRPC API `leashd` (`PolicyService`); в MVP клиент — CLI
+`leash policy deny|allow|list|mode`, позже тот же API у веб-панели.
+
+**Встроенный набор правил** (уровни зрелости `stable` / `incubating`, по
+умолчанию `stable` в `audit`):
+  - чтение секретов: `~/.ssh`, `.env`, `~/.aws/credentials`, `/var/run/secrets/kubernetes.io`, `~/.config/gcloud`;
+  - цепочка эксфильтрации: секрет → egress на неизвестный хост;
+  - разрушительные команды: `rm -rf` вне workspace, `git push --force`, `DROP`/`TRUNCATE` через CLI БД;
+  - эскалация: `sudo`, setuid-бинарники, `nsenter`, запись в `/etc`;
+  - supply chain: `curl | sh`, установка пакетов из неизвестных registries;
+  - runaway: N LLM-запросов в минуту, повторяющиеся tool calls;
+  - запись вне workspace.
+
+### 3.6 Приватность (D9)
+
+- `content: metadata` (по умолчанию): модель, токены, имена tools + аргументы
+  tool calls (с редакцией), размеры. Текст промптов и ответов не экспортируется.
+- `content: full`: всё содержимое, через redactor (паттерны ключей и токенов,
+  энтропия, настраиваемые regex).
+- Расшифровка и парсинг идут на узле в любом режиме, так что бережно обращаться
+  с памятью и логами самого агента обязательно.
+
+### 3.7 Выход (D7)
+
+- JSON lines: версионированная схема событий (`schema_version`).
+- OTLP: сессия = trace, LLM turn = span, tool call = дочерний span,
+  syscall-действия = span events или дочерние spans, alerts = logs.
+- Схема событий описывается сразу так, чтобы позже стать gRPC-контрактом
+  с control plane.
+
+### 3.8 Развёртывание (D4)
+
+- **Kubernetes:** DaemonSet (Helm chart), обогащение по cgroup id → container → pod.
+- **VM/bare metal:** systemd unit, `.deb`/`.rpm`, статический бинарник.
+- **Ephemeral sandboxes:** главное ограничение здесь в изоляции.
+  - Docker/runc-песочницы и CI-раннеры: сенсор на хосте видит всё.
+  - Firecracker/microVM: хост видит только VMM, сенсор нужен **внутри гостя**
+    (свой kernel с BTF).
+  - gVisor: syscalls обрабатывает Sentry в userspace, eBPF на хосте их не видит.
+    Не поддерживаем, документируем.
+
+## 4. Этапы
+
+Оценки для соло-разработки, всего 6–8 недель.
+
+### Шаг 0. Фундамент (≈0.5–1 нед)
+
+Цель: цикл «правка → сборка → загрузка в ядро → событие» за секунды; CI проверяет
+то же на матрице ядер и архитектур.
+
+**Механизмы ядра (фиксируем на старте):**
+
+| Что | Тип программы | Ядро | Комментарий |
+|---|---|---|---|
+| exec/fork/exit | `tp_btf/sched_process_*` | 5.5+, обе арх. | trampoline не нужен |
+| file open | fentry `security_file_open` → fallback kprobe | x86 5.5+ / arm64 6.4+ | путь уже разрешён, без TOCTOU |
+| connect | fentry/kprobe `tcp_connect`, `security_socket_connect` | то же | |
+| TLS | uprobe/uretprobe `SSL_*` | любое | шаг 2 |
+| enforce | `lsm/*` | x86 5.7+ / arm64 6.4+, `lsm=...,bpf` | в Ubuntu 22.04 по умолчанию выключен |
+
+- Kprobe на `__x64_sys_*`/`__arm64_sys_*` не используем (непереносимо).
+- Ringbuf, CO-RE по `/sys/kernel/btf/vmlinux`; `bpf_loop` (5.17) не используем.
+
+**Сборка:** `bpf2go -target amd64,arm64` внутри VM; `vmlinux.h` для каждой
+архитектуры и libbpf-заголовки коммитим; сгенерированные `*_bpfel.go`
+коммитим, CI проверяет их актуальность. protobuf через `buf`.
+
+**Структура:**
+```
+cmd/leashd/  cmd/leash/  api/v1/ (proto + сгенерированный код)
+bpf/{headers/,common.h,*.bpf.c}
+internal/{loader,sensor,session,llm,correlate,policy,export,server}
+deploy/{lima,helm,systemd}  test/vm/  docs/  Makefile
+```
+
+**Тесты:** unit (без root, на маке тоже); BPF-интеграционные в VM
+(`go test -exec sudo`); CI: `vimto` + `ghcr.io/cilium/ci-kernels`
+(5.15, 6.1, 6.6, 6.12, stable) + нативные `ubuntu-22.04`, `ubuntu-24.04`,
+`ubuntu-24.04-arm`.
+
+**Задачи:**
+1. Lima-шаблоны в `deploy/lima/`, две VM, provisioning (clang, llvm, bpftool, Go, buf).
+2. Скелет репозитория, `go.mod`, Makefile (`generate`, `build`, `test`, `vmtest`).
+3. `vmlinux.h` amd64/arm64, вендоринг libbpf-заголовков.
+4. Hello: `tp_btf/sched_process_exec` → ringbuf → `leashd` → gRPC stream → `leash trace`.
+5. `leash probe`: BTF, ringbuf, fentry, BPF LSM, `bpf_send_signal`, fanotify, версия ядра.
+6. CI (GitHub Actions): lint + unit, проверка генерации, vimto-матрица, arm-раннер.
+7. `docs/prior-art.md`: Tetragon, ecapture, AgentSight, Pixie, Falco («берём / избегаем»).
+
+**Критерий:** в обеих VM `sudo leashd` + `leash trace` показывают exec-события;
+`leash probe` честно показывает разницу 5.15 и 6.8 (fentry на arm64);
+CI зелёный на матрице.
+
+### Шаг 1. Процессы и действия (≈1.5 нед)
+- exec/fork/exit, `tracked_pids` и `sessions` с наследованием, file open, connect.
+- `leash run -- <cmd>` и `leash trace` (gRPC stream).
+- Критерий: `leash run -- claude` даёт полное дерево процессов и действий.
+
+### Шаг 2. Динамические политики и enforce (≈2 нед)
+- `policies` (HASH_OF_MAPS), запреты: папка (обход по inode), бинарник, CIDR:порт.
+- Enforcer: BPF LSM где доступен, иначе SIGKILL; режимы `audit`/`enforce`.
+- `PolicyService` + `leash policy …`; атомарная подмена inner map.
+- Критерий: при работающем Claude Code `leash policy deny --agent claude
+  --read ~/secret` блокирует следующую попытку меньше чем за секунду, без
+  перезапуска; на `leash-515` через SIGKILL, на LSM-ядре через `EPERM`.
+
+### Шаг 3. Автодетект и TLS (OpenSSL) (≈1.5 нед)
+- DNS-кэш, детект по LLM egress, подхват уже существующих потомков, селекторы → agent_id.
+- uprobes `SSL_write/SSL_read(_ex)` в `libssl`, вложенный syscall для fd.
+- HTTP/1.1 + SSE, адаптеры Anthropic/OpenAI; correlator intent ↔ action.
+- Критерий: Python-агент на Agent SDK детектится сам, `execve` привязаны к `tool_use`.
+
+### Шаг 4. Медленный путь, приватность, экспорт, деплой (≈1.5 нед)
+- CEL, stateful-цепочки, fanotify; встроенный набор правил.
+- Redactor, режимы приватности; OTLP exporter.
+- k8s-обогащение, Helm chart, systemd unit.
+
+### Шаг 5. Hardening и демо (≈1 нед)
+- Overhead, матрица ядер, drops в ringbuf, задержка применения правил.
+- Демо: оператор ограничивает работающего агента из CLI; prompt injection →
+  попытка эксфильтрации заблокирована.
+
+Итого ≈8 недель: верхняя граница D11, запаса нет.
+
+### После MVP
+- TLS для Node/Bun (Claude Code), Go, rustls; HTTP/2.
+- Веб-панель и control plane (коммерческая часть): UI сессий и правил, флот, хранение.
+- Сенсор внутри microVM-песочниц (Firecracker, E2B-подобные).
+
+## 5. Критерии успеха MVP
+
+- Агенты обнаруживаются автоматически, без конфигурации.
+- Правило из CLI применяется к работающему агенту меньше чем за секунду, без перезапуска.
+- Enforce работает на 5.15 arm64 (SIGKILL) и на ядре с BPF LSM (`EPERM`).
+- Таймлайн Python-агента: LLM turn → tool call → syscalls, с привязкой.
+- Демо-эксфильтрация блокируется встроенным правилом.
+- Overhead: < 2–3% CPU под нагрузкой агента, ~0 для неотслеживаемых процессов.
+
+## 6. Риски
+
+| Риск | Влияние | Митигирование |
+|------|---------|---------------|
+| HTTP/2 у какого-то SDK | Нет парсинга | Детект и явная пометка в событиях, HTTP/2 после MVP |
+| BPF LSM выключен (`lsm=` без `bpf`) на managed K8s | Enforce недоступен | SIGKILL-fallback, документация по включению |
+| Потеря событий при всплесках | Дыры в таймлайне | Фильтрация в ядре, метрики drops, размер ringbuf |
+| gVisor/microVM | Сенсор на хосте слеп | Сенсор в госте, явный список поддерживаемых окружений |
+| Сенсор сам по себе привилегированный и видит секреты | Доверие клиентов | Минимальные capabilities, metadata-only по умолчанию, OSS-аудит |
+| SIGKILL вместо `EPERM` (нет BPF LSM) | Агент видит «убит», а не «запрещено» | LSM там, где можно; `audit` перед `enforce`; понятное событие с rule_id |
+| Правила по inode устаревают при пересоздании папки | Дыра в запрете | Наблюдение за папками правил, переразрешение, периодическая сверка |
+| Агент обходит запрет инструмента | Ложное чувство защиты | Основные правила на ресурсы; в UI инструментальные помечены как обходимые |
+| (после MVP) Bun-бинарник стрипнут, offsets меняются с версиями | Нет intent для Claude Code | Паттерны + дельты (как AgentSight), проверка arm64 |
+
+## 7. Открытые вопросы (решаем по ходу шагов)
+
+- `leash run`: как CLI регистрирует pid в `leashd` до `exec` (fork → ждём на
+  pipe → gRPC `TrackPid` → exec), шаг 1.
+- Набор LLM-доменов и формат его конфигурации.
+- Нужен ли в MVP минимальный локальный просмотрщик сессий (TUI) для демо.
