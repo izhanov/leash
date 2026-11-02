@@ -27,13 +27,12 @@ type processEventHeader struct {
 }
 
 type processExecEvent struct {
-	_             structs.HostLayout
-	Hdr           processEventHeader
-	ArgsLen       uint32
-	ArgsTruncated uint8
-	Filename      [256]int8
-	Args          [1024]int8
-	_             [3]byte
+	_        structs.HostLayout
+	Hdr      processEventHeader
+	ArgsLen  uint32
+	ArgsSize uint32
+	Filename [256]int8
+	Args     [8192]int8
 }
 
 type processExitEvent struct {
@@ -54,14 +53,15 @@ type processForkEvent struct {
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
-	processMapDrops       = "drops"
-	processMapEvents      = "events"
-	processProgHandleExec = "handle_exec"
-	processProgHandleExit = "handle_exit"
-	processProgHandleFork = "handle_fork"
-	processVarUnusedExec  = "unused_exec"
-	processVarUnusedExit  = "unused_exit"
-	processVarUnusedFork  = "unused_fork"
+	processMapDrops        = "drops"
+	processMapEvents       = "events"
+	processMapExitReported = "exit_reported"
+	processProgHandleExec  = "handle_exec"
+	processProgHandleExit  = "handle_exit"
+	processProgHandleFork  = "handle_fork"
+	processVarUnusedExec   = "unused_exec"
+	processVarUnusedExit   = "unused_exit"
+	processVarUnusedFork   = "unused_fork"
 )
 
 // loadProcess returns the embedded CollectionSpec for process.
@@ -115,8 +115,9 @@ type processProgramSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type processMapSpecs struct {
-	Drops  *ebpf.MapSpec `ebpf:"drops"`
-	Events *ebpf.MapSpec `ebpf:"events"`
+	Drops        *ebpf.MapSpec `ebpf:"drops"`
+	Events       *ebpf.MapSpec `ebpf:"events"`
+	ExitReported *ebpf.MapSpec `ebpf:"exit_reported"`
 }
 
 // processVariableSpecs contains global variables before they are loaded into the kernel.
@@ -148,14 +149,16 @@ func (o *processObjects) Close() error {
 //
 // It can be passed to loadProcessObjects or ebpf.CollectionSpec.LoadAndAssign.
 type processMaps struct {
-	Drops  *ebpf.Map `ebpf:"drops"`
-	Events *ebpf.Map `ebpf:"events"`
+	Drops        *ebpf.Map `ebpf:"drops"`
+	Events       *ebpf.Map `ebpf:"events"`
+	ExitReported *ebpf.Map `ebpf:"exit_reported"`
 }
 
 func (m *processMaps) Close() error {
 	return _ProcessClose(
 		m.Drops,
 		m.Events,
+		m.ExitReported,
 	)
 }
 

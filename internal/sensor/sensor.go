@@ -115,9 +115,12 @@ func (s *Sensor) decode(raw []byte) (Event, error) {
 		}
 		ev.Type = "exec"
 		ev.Exec = &Exec{
-			Filename:      cString(e.Filename[:]),
-			Args:          splitArgs(bytesOf(e.Args[:min(int(e.ArgsLen), len(e.Args))])),
-			ArgsTruncated: e.ArgsTruncated != 0,
+			Filename: cString(e.Filename[:]),
+			Args:     splitArgs(bytesOf(e.Args[:min(int(e.ArgsLen), len(e.Args))])),
+		}
+		if e.ArgsSize > e.ArgsLen {
+			ev.Exec.ArgsTruncated = true
+			ev.Exec.ArgsSize = e.ArgsSize
 		}
 	case loader.EventFork:
 		var e loader.ForkEvent

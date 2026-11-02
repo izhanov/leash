@@ -22,8 +22,10 @@ type Event struct {
 type Exec struct {
 	Filename string   `json:"filename"`
 	Args     []string `json:"args"`
-	// ArgsTruncated means the last element of Args is cut short.
-	ArgsTruncated bool `json:"args_truncated,omitempty"`
+	// ArgsTruncated means Args holds only a prefix of argv, and the last
+	// element may be cut short. ArgsSize is then the full argv size.
+	ArgsTruncated bool   `json:"args_truncated,omitempty"`
+	ArgsSize      uint32 `json:"args_size,omitempty"`
 }
 
 type Fork struct {

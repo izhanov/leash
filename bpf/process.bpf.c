@@ -23,6 +23,17 @@ struct {
 	__type(value, __u64);
 } drops SEC(".maps");
 
+#define EEXIST 17
+
+/* Processes whose exit is already reported, by tgid. Cleared when the pid is
+ * reused by a new process. LRU: entries of long-gone processes get evicted. */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 16384);
+	__type(key, __u32);
+	__type(value, __u8);
+} exit_reported SEC(".maps");
+
 /* Keep BTF for the types bpf2go turns into Go structs. */
 const struct exec_event *unused_exec __attribute__((unused));
 const struct fork_event *unused_fork __attribute__((unused));
@@ -37,7 +48,8 @@ static __always_inline void count_drop(void)
 		__sync_fetch_and_add(n, 1);
 }
 
-/* task must be current: uid and cgroup come from current-task helpers. */
+/* task must be current: uid and cgroup come from current-task helpers.
+ * comm is the process name: a thread may have renamed itself. */
 static __always_inline void fill_header(struct event_header *h, __u32 type,
 					struct task_struct *task)
 {
@@ -48,7 +60,7 @@ static __always_inline void fill_header(struct event_header *h, __u32 type,
 	h->tid = BPF_CORE_READ(task, pid);
 	h->ppid = BPF_CORE_READ(task, real_parent, tgid);
 	h->uid = (__u32)bpf_get_current_uid_gid();
-	BPF_CORE_READ_STR_INTO(&h->comm, task, comm);
+	BPF_CORE_READ_STR_INTO(&h->comm, task, group_leader, comm);
 }
 
 SEC("tp_btf/sched_process_exec")
@@ -57,7 +69,7 @@ int BPF_PROG(handle_exec, struct task_struct *p, pid_t old_pid,
 {
 	struct exec_event *e;
 	unsigned long start, end;
-	__u32 len;
+	__u32 size, len;
 
 	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
 	if (!e) {
@@ -71,16 +83,15 @@ int BPF_PROG(handle_exec, struct task_struct *p, pid_t old_pid,
 	/* The new image's argv is already on its stack. */
 	start = BPF_CORE_READ(p, mm, arg_start);
 	end = BPF_CORE_READ(p, mm, arg_end);
-	len = end - start;
-	e->args_truncated = 0;
-	if (len >= LEASH_ARGS_LEN) {
+	size = end - start;
+	len = size;
+	if (len >= LEASH_ARGS_LEN)
 		len = LEASH_ARGS_LEN - 1;
-		e->args_truncated = 1;
-	}
 	/* The mask changes nothing at runtime but proves the bound to the verifier. */
 	if (bpf_probe_read_user(e->args, len & (LEASH_ARGS_LEN - 1), (void *)start))
 		len = 0;
 	e->args_len = len;
+	e->args_size = size;
 
 	bpf_ringbuf_submit(e, 0);
 	return 0;
@@ -90,10 +101,16 @@ SEC("tp_btf/sched_process_fork")
 int BPF_PROG(handle_fork, struct task_struct *parent, struct task_struct *child)
 {
 	struct fork_event *e;
+	__u32 child_pid;
 
 	/* Thread creation fires this tracepoint too: only new processes matter. */
-	if (BPF_CORE_READ(child, pid) != BPF_CORE_READ(child, tgid))
+	child_pid = BPF_CORE_READ(child, tgid);
+	if (BPF_CORE_READ(child, pid) != child_pid)
 		return 0;
+
+	/* The pid may belong to a process that exited before. Clear it even if
+	 * the event is dropped, or this process's exit would be suppressed. */
+	bpf_map_delete_elem(&exit_reported, &child_pid);
 
 	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
 	if (!e) {
@@ -101,7 +118,7 @@ int BPF_PROG(handle_fork, struct task_struct *parent, struct task_struct *child)
 		return 0;
 	}
 	fill_header(&e->hdr, EVENT_FORK, parent);
-	e->child_pid = BPF_CORE_READ(child, tgid);
+	e->child_pid = child_pid;
 
 	bpf_ringbuf_submit(e, 0);
 	return 0;
@@ -111,10 +128,21 @@ SEC("tp_btf/sched_process_exit")
 int BPF_PROG(handle_exit, struct task_struct *p)
 {
 	struct exit_event *e;
+	__u32 tgid;
+	__u8 one = 1;
 
 	/* Fires for every thread. do_exit has already decremented signal->live,
 	 * so zero means this is the last thread of the process. */
 	if (BPF_CORE_READ(p, signal, live.counter) != 0)
+		return 0;
+
+	/* Threads that exit together can all see zero: the decrement and this
+	 * check are not atomic. A NOEXIST insert is, so only the first thread
+	 * reports. Any other error still reports: a duplicate beats a loss.
+	 * Compare as int: before 6.4 the verifier turns this helper into a
+	 * direct call to an int-returning map op, upper 32 bits not extended. */
+	tgid = BPF_CORE_READ(p, tgid);
+	if ((int)bpf_map_update_elem(&exit_reported, &tgid, &one, BPF_NOEXIST) == -EEXIST)
 		return 0;
 
 	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
