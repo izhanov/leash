@@ -5,7 +5,7 @@
 #define LEASH_COMM_LEN     16
 #define LEASH_FILENAME_LEN 256
 /* Power of two: the size mask in handle_exec relies on it. */
-#define LEASH_ARGS_LEN     8192
+#define LEASH_ARGS_MAX     32768
 
 enum event_type {
 	EVENT_EXEC = 1,
@@ -24,13 +24,13 @@ struct event_header {
 	char comm[LEASH_COMM_LEN];
 };
 
+/* Variable size: args_len bytes of argv follow the struct in the record,
+ * NUL-separated as in /proc/<pid>/cmdline. */
 struct exec_event {
 	struct event_header hdr;
-	__u32 args_len;  /* bytes copied into args */
+	__u32 args_len;  /* bytes of argv after the struct */
 	__u32 args_size; /* full argv size; larger than args_len if cut */
 	char filename[LEASH_FILENAME_LEN];
-	/* argv as in /proc/<pid>/cmdline: NUL-separated. */
-	char args[LEASH_ARGS_LEN];
 };
 
 struct fork_event {

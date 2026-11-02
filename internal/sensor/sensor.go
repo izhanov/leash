@@ -110,13 +110,18 @@ func (s *Sensor) decode(raw []byte) (Event, error) {
 	switch h.Type {
 	case loader.EventExec:
 		var e loader.ExecEvent
-		if err := decodeExact(raw, &e); err != nil {
-			return Event{}, err
+		n, err := binary.Decode(raw, binary.NativeEndian, &e)
+		if err != nil {
+			return Event{}, fmt.Errorf("decode %T: %w", e, err)
+		}
+		args := raw[n:]
+		if len(args) != int(e.ArgsLen) {
+			return Event{}, fmt.Errorf("decode %T: %d bytes of argv, args_len is %d", e, len(args), e.ArgsLen)
 		}
 		ev.Type = "exec"
 		ev.Exec = &Exec{
 			Filename: cString(e.Filename[:]),
-			Args:     splitArgs(bytesOf(e.Args[:min(int(e.ArgsLen), len(e.Args))])),
+			Args:     splitArgs(args),
 		}
 		if e.ArgsSize > e.ArgsLen {
 			ev.Exec.ArgsTruncated = true

@@ -38,8 +38,18 @@ type Objects struct {
 
 // Load loads the process programs into the kernel and attaches them.
 func Load() (*Objects, error) {
+	spec, err := loadProcess()
+	if err != nil {
+		return nil, err
+	}
+	ncpu, err := ebpf.PossibleCPU()
+	if err != nil {
+		return nil, fmt.Errorf("count CPUs: %w", err)
+	}
+	spec.Maps[processMapExecBufs].MaxEntries = uint32(ncpu)
+
 	o := &Objects{}
-	if err := loadProcessObjects(&o.objs, nil); err != nil {
+	if err := spec.LoadAndAssign(&o.objs, nil); err != nil {
 		var ve *ebpf.VerifierError
 		if errors.As(err, &ve) {
 			return nil, fmt.Errorf("load process objects: %+v", ve)

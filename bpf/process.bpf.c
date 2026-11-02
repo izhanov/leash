@@ -23,6 +23,20 @@ struct {
 	__type(value, __u64);
 } drops SEC(".maps");
 
+/* An exec record is built here, then copied to the ring buffer at its real
+ * size: reserve only takes a constant size. One slot per CPU, sized in Go.
+ * Tracepoint programs run with preemption off, so a slot has one user. */
+struct exec_buf {
+	struct exec_event e;
+	char args[LEASH_ARGS_MAX];
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__type(key, __u32);
+	__type(value, struct exec_buf);
+} exec_bufs SEC(".maps");
+
 #define EEXIST 17
 
 /* Processes whose exit is already reported, by tgid. Cleared when the pid is
@@ -67,15 +81,16 @@ SEC("tp_btf/sched_process_exec")
 int BPF_PROG(handle_exec, struct task_struct *p, pid_t old_pid,
 	     struct linux_binprm *bprm)
 {
+	struct exec_buf *b;
 	struct exec_event *e;
 	unsigned long start, end;
-	__u32 size, len;
+	__u32 cpu, size, len;
 
-	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
-	if (!e) {
-		count_drop();
+	cpu = bpf_get_smp_processor_id();
+	b = bpf_map_lookup_elem(&exec_bufs, &cpu);
+	if (!b)
 		return 0;
-	}
+	e = &b->e;
 	fill_header(&e->hdr, EVENT_EXEC, p);
 	bpf_probe_read_kernel_str(e->filename, sizeof(e->filename),
 				  BPF_CORE_READ(bprm, filename));
@@ -85,15 +100,17 @@ int BPF_PROG(handle_exec, struct task_struct *p, pid_t old_pid,
 	end = BPF_CORE_READ(p, mm, arg_end);
 	size = end - start;
 	len = size;
-	if (len >= LEASH_ARGS_LEN)
-		len = LEASH_ARGS_LEN - 1;
+	if (len >= LEASH_ARGS_MAX)
+		len = LEASH_ARGS_MAX - 1;
 	/* The mask changes nothing at runtime but proves the bound to the verifier. */
-	if (bpf_probe_read_user(e->args, len & (LEASH_ARGS_LEN - 1), (void *)start))
+	len &= LEASH_ARGS_MAX - 1;
+	if (bpf_probe_read_user(b->args, len, (void *)start))
 		len = 0;
 	e->args_len = len;
 	e->args_size = size;
 
-	bpf_ringbuf_submit(e, 0);
+	if (bpf_ringbuf_output(&events, b, sizeof(*e) + len, 0))
+		count_drop();
 	return 0;
 }
 

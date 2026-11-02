@@ -26,13 +26,18 @@ type processEventHeader struct {
 	_        [4]byte
 }
 
+type processExecBuf struct {
+	_    structs.HostLayout
+	E    processExecEvent
+	Args [32768]int8
+}
+
 type processExecEvent struct {
 	_        structs.HostLayout
 	Hdr      processEventHeader
 	ArgsLen  uint32
 	ArgsSize uint32
 	Filename [256]int8
-	Args     [8192]int8
 }
 
 type processExitEvent struct {
@@ -55,6 +60,7 @@ type processForkEvent struct {
 const (
 	processMapDrops        = "drops"
 	processMapEvents       = "events"
+	processMapExecBufs     = "exec_bufs"
 	processMapExitReported = "exit_reported"
 	processProgHandleExec  = "handle_exec"
 	processProgHandleExit  = "handle_exit"
@@ -117,6 +123,7 @@ type processProgramSpecs struct {
 type processMapSpecs struct {
 	Drops        *ebpf.MapSpec `ebpf:"drops"`
 	Events       *ebpf.MapSpec `ebpf:"events"`
+	ExecBufs     *ebpf.MapSpec `ebpf:"exec_bufs"`
 	ExitReported *ebpf.MapSpec `ebpf:"exit_reported"`
 }
 
@@ -151,6 +158,7 @@ func (o *processObjects) Close() error {
 type processMaps struct {
 	Drops        *ebpf.Map `ebpf:"drops"`
 	Events       *ebpf.Map `ebpf:"events"`
+	ExecBufs     *ebpf.Map `ebpf:"exec_bufs"`
 	ExitReported *ebpf.Map `ebpf:"exit_reported"`
 }
 
@@ -158,6 +166,7 @@ func (m *processMaps) Close() error {
 	return _ProcessClose(
 		m.Drops,
 		m.Events,
+		m.ExecBufs,
 		m.ExitReported,
 	)
 }
