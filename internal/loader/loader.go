@@ -21,11 +21,39 @@ type (
 
 // Event types from enum event_type in bpf/common.h.
 const (
-	EventExec     = 1
-	EventFork     = 2
-	EventExit     = 3
-	EventFileOpen = 4
+	EventExec = 1
+	EventFork = 2
+	EventExit = 3
+	EventFile = 4
 )
+
+// File operations from enum file_op in bpf/common.h.
+const (
+	FileOpen    = 1
+	FileRename  = 2
+	FileUnlink  = 3
+	FileMkdir   = 4
+	FileRmdir   = 5
+	FileChmod   = 6
+	FileLink    = 7
+	FileSymlink = 8
+)
+
+// kprobes on LSM hooks. The security_path_* hooks need
+// CONFIG_SECURITY_PATH, which Ubuntu and most distributions enable.
+var fileHooks = []struct {
+	symbol string
+	prog   func(*fileObjects) *ebpf.Program
+}{
+	{"security_file_open", func(f *fileObjects) *ebpf.Program { return f.HandleFileOpen }},
+	{"security_path_rename", func(f *fileObjects) *ebpf.Program { return f.HandleRename }},
+	{"security_path_unlink", func(f *fileObjects) *ebpf.Program { return f.HandleUnlink }},
+	{"security_path_mkdir", func(f *fileObjects) *ebpf.Program { return f.HandleMkdir }},
+	{"security_path_rmdir", func(f *fileObjects) *ebpf.Program { return f.HandleRmdir }},
+	{"security_path_chmod", func(f *fileObjects) *ebpf.Program { return f.HandleChmod }},
+	{"security_path_link", func(f *fileObjects) *ebpf.Program { return f.HandleLink }},
+	{"security_path_symlink", func(f *fileObjects) *ebpf.Program { return f.HandleSymlink }},
+}
 
 // Objects are the loaded and attached BPF programs and their maps.
 type Objects struct {
@@ -89,12 +117,14 @@ func Load() (*Objects, error) {
 		o.links = append(o.links, l)
 	}
 
-	l, err := link.Kprobe("security_file_open", o.file.HandleFileOpen, nil)
-	if err != nil {
-		o.Close()
-		return nil, fmt.Errorf("attach %s: %w", o.file.HandleFileOpen, err)
+	for _, h := range fileHooks {
+		l, err := link.Kprobe(h.symbol, h.prog(&o.file), nil)
+		if err != nil {
+			o.Close()
+			return nil, fmt.Errorf("attach %s: %w", h.symbol, err)
+		}
+		o.links = append(o.links, l)
 	}
-	o.links = append(o.links, l)
 	return o, nil
 }
 

@@ -13,7 +13,18 @@ enum event_type {
 	EVENT_EXEC = 1,
 	EVENT_FORK = 2,
 	EVENT_EXIT = 3,
-	EVENT_FILE_OPEN = 4,
+	EVENT_FILE = 4,
+};
+
+enum file_op {
+	FILE_OPEN = 1,
+	FILE_RENAME = 2,
+	FILE_UNLINK = 3,
+	FILE_MKDIR = 4,
+	FILE_RMDIR = 5,
+	FILE_CHMOD = 6,
+	FILE_LINK = 7,
+	FILE_SYMLINK = 8,
 };
 
 struct event_header {
@@ -47,12 +58,18 @@ struct exit_event {
 	__s32 exit_code;
 };
 
-/* Variable size: path_len bytes of the path follow the struct, no NUL. */
+/* Variable size: path_len bytes of the path, then target_len bytes of the
+ * target follow the struct, no NULs. The hooks run before the operation, so
+ * it may still fail. */
 struct file_event {
 	struct event_header hdr;
-	__u64 ino;
-	__u32 dev;      /* kernel dev_t: major << 20 | minor */
-	__u32 flags;    /* open(2) flags */
-	__u32 path_len;
+	__u64 ino;         /* 0 if the file does not exist yet: mkdir, symlink */
+	__u32 dev;         /* kernel dev_t: major << 20 | minor */
+	__u32 op;          /* enum file_op */
+	__u32 flags;       /* open: open(2) flags; rename: renameat2 flags */
+	__u32 mode;        /* mkdir, chmod: permission bits */
+	__u16 path_len;
+	__u16 target_len;  /* rename, link: the new path; symlink: its contents */
 	__u8 path_truncated;
+	__u8 target_truncated;
 };

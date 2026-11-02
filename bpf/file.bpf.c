@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
-/* File access by tracked processes. LSM hooks run once the kernel has found
+/* File actions by tracked processes. LSM hooks run once the kernel has found
  * the file, so paths come from the dentry tree, not from syscall arguments:
  * agents open files as "/proc/self/fd/28/notes.txt". */
 
@@ -9,10 +9,11 @@
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
 /* A file record is built here, then copied to the ring buffer at its real
- * size. One slot per CPU, sized in Go. kprobes run with preemption off. */
+ * size. One slot per CPU, sized in Go. kprobes run with preemption off.
+ * paths holds the path and the target back to back. */
 struct file_buf {
 	struct file_event e;
-	char path[LEASH_PATH_MAX];
+	char paths[2 * LEASH_PATH_MAX];
 	struct path_work work;
 };
 
@@ -43,52 +44,233 @@ struct {
 const struct file_event *unused_file __attribute__((unused));
 
 #define LEASH_O_ACCMODE 3
+#define LEASH_PATH_MASK (LEASH_PATH_MAX - 1)
+
+static __always_inline bool current_tracked(void)
+{
+	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
+
+	return bpf_map_lookup_elem(&tracked, &tgid);
+}
+
+/* Starts a record for op on dentry. The caller has checked current_tracked. */
+static __always_inline struct file_buf *file_begin(__u32 op, struct dentry *dentry)
+{
+	struct file_buf *b;
+	__u32 cpu = bpf_get_smp_processor_id();
+
+	b = bpf_map_lookup_elem(&file_bufs, &cpu);
+	if (!b)
+		return NULL;
+	fill_header(&b->e.hdr, EVENT_FILE, (struct task_struct *)bpf_get_current_task());
+	b->e.op = op;
+	/* d_inode is NULL for a name that does not exist yet; the failed read
+	 * leaves ino at 0. */
+	b->e.ino = BPF_CORE_READ(dentry, d_inode, i_ino);
+	b->e.dev = BPF_CORE_READ(dentry, d_sb, s_dev);
+	b->e.flags = 0;
+	b->e.mode = 0;
+	b->e.path_len = 0;
+	b->e.target_len = 0;
+	b->e.path_truncated = 0;
+	b->e.target_truncated = 0;
+	return b;
+}
+
+static __always_inline void put_path(struct file_buf *b, struct dentry *dentry,
+				     struct vfsmount *mnt)
+{
+	__u32 pos, len;
+
+	pos = resolve_path(&b->work, dentry, mnt, &b->e.path_truncated);
+	len = (LEASH_PATH_MAX - pos) & LEASH_PATH_MASK;
+	bpf_probe_read_kernel(b->paths, len, &b->work.buf[pos & LEASH_PATH_MASK]);
+	b->e.path_len = len;
+}
+
+/* The target goes right after the path. */
+static __always_inline void put_target(struct file_buf *b, struct dentry *dentry,
+				       struct vfsmount *mnt)
+{
+	__u32 off = b->e.path_len & LEASH_PATH_MASK;
+	__u32 pos, len;
+
+	pos = resolve_path(&b->work, dentry, mnt, &b->e.target_truncated);
+	len = (LEASH_PATH_MAX - pos) & LEASH_PATH_MASK;
+	bpf_probe_read_kernel(&b->paths[off], len, &b->work.buf[pos & LEASH_PATH_MASK]);
+	b->e.target_len = len;
+}
+
+static __always_inline void file_submit(struct file_buf *b)
+{
+	__u32 size = sizeof(b->e) + (b->e.path_len & LEASH_PATH_MASK) +
+		     (b->e.target_len & LEASH_PATH_MASK);
+
+	if (bpf_ringbuf_output(&events, b, size, 0))
+		count_drop();
+}
 
 SEC("kprobe/security_file_open")
 int BPF_KPROBE(handle_file_open, struct file *file)
 {
 	struct task_struct *task;
-	struct inode *inode;
+	struct dentry *dentry;
 	struct file_buf *b;
-	struct file_event *e;
 	struct open_key key = {};
-	__u32 tgid, cpu, pos, len, flags;
+	__u32 flags;
 	__u8 one = 1;
 
-	tgid = bpf_get_current_pid_tgid() >> 32;
-	if (!bpf_map_lookup_elem(&tracked, &tgid))
+	if (!current_tracked())
 		return 0;
 
-	task = (struct task_struct *)bpf_get_current_task();
-	inode = BPF_CORE_READ(file, f_inode);
+	dentry = BPF_CORE_READ(file, f_path.dentry);
 	flags = BPF_CORE_READ(file, f_flags);
 	if ((flags & LEASH_O_ACCMODE) == 0) { /* O_RDONLY */
+		task = (struct task_struct *)bpf_get_current_task();
 		key.start_time = BPF_CORE_READ(task, group_leader, start_time);
-		key.ino = BPF_CORE_READ(inode, i_ino);
-		key.tgid = tgid;
-		key.dev = BPF_CORE_READ(inode, i_sb, s_dev);
+		key.ino = BPF_CORE_READ(dentry, d_inode, i_ino);
+		key.tgid = bpf_get_current_pid_tgid() >> 32;
+		key.dev = BPF_CORE_READ(dentry, d_sb, s_dev);
 		/* Compare as int, see handle_exit in process.bpf.c. */
 		if ((int)bpf_map_update_elem(&opens_seen, &key, &one, BPF_NOEXIST) == -EEXIST)
 			return 0;
 	}
 
-	cpu = bpf_get_smp_processor_id();
-	b = bpf_map_lookup_elem(&file_bufs, &cpu);
+	b = file_begin(FILE_OPEN, dentry);
 	if (!b)
 		return 0;
-	e = &b->e;
-	fill_header(&e->hdr, EVENT_FILE_OPEN, task);
-	e->ino = BPF_CORE_READ(inode, i_ino);
-	e->dev = BPF_CORE_READ(inode, i_sb, s_dev);
-	e->flags = flags;
+	b->e.flags = flags;
+	put_path(b, dentry, BPF_CORE_READ(file, f_path.mnt));
+	file_submit(b);
+	return 0;
+}
 
-	pos = resolve_path(&b->work, BPF_CORE_READ(file, f_path.dentry),
-			   BPF_CORE_READ(file, f_path.mnt), &e->path_truncated);
-	len = (LEASH_PATH_MAX - pos) & (LEASH_PATH_MAX - 1);
-	bpf_probe_read_kernel(b->path, len, &b->work.buf[pos & (LEASH_PATH_MAX - 1)]);
-	e->path_len = len;
+/* Also the last step of an atomic write: Claude Code's Edit and Write create
+ * notes.txt.tmp.<pid>.<hex> and rename it over notes.txt. */
+SEC("kprobe/security_path_rename")
+int BPF_KPROBE(handle_rename, const struct path *old_dir, struct dentry *old_dentry,
+	       const struct path *new_dir, struct dentry *new_dentry, unsigned int flags)
+{
+	struct file_buf *b;
 
-	if (bpf_ringbuf_output(&events, b, sizeof(*e) + len, 0))
-		count_drop();
+	if (!current_tracked())
+		return 0;
+	b = file_begin(FILE_RENAME, old_dentry);
+	if (!b)
+		return 0;
+	b->e.flags = flags;
+	put_path(b, old_dentry, BPF_CORE_READ(old_dir, mnt));
+	put_target(b, new_dentry, BPF_CORE_READ(new_dir, mnt));
+	file_submit(b);
+	return 0;
+}
+
+SEC("kprobe/security_path_unlink")
+int BPF_KPROBE(handle_unlink, const struct path *dir, struct dentry *dentry)
+{
+	struct file_buf *b;
+
+	if (!current_tracked())
+		return 0;
+	b = file_begin(FILE_UNLINK, dentry);
+	if (!b)
+		return 0;
+	put_path(b, dentry, BPF_CORE_READ(dir, mnt));
+	file_submit(b);
+	return 0;
+}
+
+SEC("kprobe/security_path_mkdir")
+int BPF_KPROBE(handle_mkdir, const struct path *dir, struct dentry *dentry, umode_t mode)
+{
+	struct file_buf *b;
+
+	if (!current_tracked())
+		return 0;
+	b = file_begin(FILE_MKDIR, dentry);
+	if (!b)
+		return 0;
+	b->e.mode = mode;
+	put_path(b, dentry, BPF_CORE_READ(dir, mnt));
+	file_submit(b);
+	return 0;
+}
+
+SEC("kprobe/security_path_rmdir")
+int BPF_KPROBE(handle_rmdir, const struct path *dir, struct dentry *dentry)
+{
+	struct file_buf *b;
+
+	if (!current_tracked())
+		return 0;
+	b = file_begin(FILE_RMDIR, dentry);
+	if (!b)
+		return 0;
+	put_path(b, dentry, BPF_CORE_READ(dir, mnt));
+	file_submit(b);
+	return 0;
+}
+
+SEC("kprobe/security_path_chmod")
+int BPF_KPROBE(handle_chmod, const struct path *path, umode_t mode)
+{
+	struct dentry *dentry;
+	struct file_buf *b;
+
+	if (!current_tracked())
+		return 0;
+	dentry = BPF_CORE_READ(path, dentry);
+	b = file_begin(FILE_CHMOD, dentry);
+	if (!b)
+		return 0;
+	b->e.mode = mode;
+	put_path(b, dentry, BPF_CORE_READ(path, mnt));
+	file_submit(b);
+	return 0;
+}
+
+/* A hard link stays on one mount, so new_dir's mount serves both paths. */
+SEC("kprobe/security_path_link")
+int BPF_KPROBE(handle_link, struct dentry *old_dentry, const struct path *new_dir,
+	       struct dentry *new_dentry)
+{
+	struct vfsmount *mnt;
+	struct file_buf *b;
+
+	if (!current_tracked())
+		return 0;
+	b = file_begin(FILE_LINK, old_dentry);
+	if (!b)
+		return 0;
+	mnt = BPF_CORE_READ(new_dir, mnt);
+	put_path(b, old_dentry, mnt);
+	put_target(b, new_dentry, mnt);
+	file_submit(b);
+	return 0;
+}
+
+/* path is the new link; target is what it points to, as written, possibly
+ * relative and possibly dangling. */
+SEC("kprobe/security_path_symlink")
+int BPF_KPROBE(handle_symlink, const struct path *dir, struct dentry *dentry,
+	       const char *old_name)
+{
+	struct file_buf *b;
+	__u32 off;
+	long n;
+
+	if (!current_tracked())
+		return 0;
+	b = file_begin(FILE_SYMLINK, dentry);
+	if (!b)
+		return 0;
+	put_path(b, dentry, BPF_CORE_READ(dir, mnt));
+	off = b->e.path_len & LEASH_PATH_MASK;
+	n = bpf_probe_read_kernel_str(&b->paths[off], LEASH_PATH_MAX, old_name);
+	if (n > 0) {
+		b->e.target_len = n - 1;
+		b->e.target_truncated = n == LEASH_PATH_MAX;
+	}
+	file_submit(b);
 	return 0;
 }

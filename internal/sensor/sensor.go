@@ -140,24 +140,22 @@ func (s *Sensor) decode(raw []byte) (Event, error) {
 		}
 		ev.Type = "exit"
 		ev.Exit = waitStatus(e.ExitCode)
-	case loader.EventFileOpen:
+	case loader.EventFile:
 		var e loader.FileEvent
-		path, err := decodeTail(raw, &e)
+		paths, err := decodeTail(raw, &e)
 		if err != nil {
 			return Event{}, err
 		}
-		if len(path) != int(e.PathLen) {
-			return Event{}, fmt.Errorf("decode %T: %d bytes of path, path_len is %d", e, len(path), e.PathLen)
+		if len(paths) != int(e.PathLen)+int(e.TargetLen) {
+			return Event{}, fmt.Errorf("decode %T: %d bytes of paths, path_len %d + target_len %d",
+				e, len(paths), e.PathLen, e.TargetLen)
+		}
+		f, err := fileOp(&e, paths)
+		if err != nil {
+			return Event{}, err
 		}
 		ev.Type = "file"
-		ev.File = &File{
-			Op:            "open",
-			Path:          string(path),
-			PathTruncated: e.PathTruncated != 0,
-			Flags:         openFlags(e.Flags),
-			Dev:           fmt.Sprintf("%d:%d", e.Dev>>20, e.Dev&0xfffff),
-			Ino:           e.Ino,
-		}
+		ev.File = f
 	default:
 		return Event{}, fmt.Errorf("unknown event type %d", h.Type)
 	}

@@ -14,10 +14,10 @@ import (
 )
 
 type fileFileBuf struct {
-	_    structs.HostLayout
-	E    fileFileEvent
-	Path [4096]int8
-	Work struct {
+	_     structs.HostLayout
+	E     fileFileEvent
+	Paths [8192]int8
+	Work  struct {
 		_     structs.HostLayout
 		Pos   uint32
 		Names uint32
@@ -39,12 +39,16 @@ type fileFileEvent struct {
 		Comm     [16]int8
 		_        [4]byte
 	}
-	Ino           uint64
-	Dev           uint32
-	Flags         uint32
-	PathLen       uint32
-	PathTruncated uint8
-	_             [3]byte
+	Ino             uint64
+	Dev             uint32
+	Op              uint32
+	Flags           uint32
+	Mode            uint32
+	PathLen         uint16
+	TargetLen       uint16
+	PathTruncated   uint8
+	TargetTruncated uint8
+	_               [2]byte
 }
 
 type fileOpenKey struct {
@@ -64,7 +68,14 @@ const (
 	fileMapFileBufs        = "file_bufs"
 	fileMapOpensSeen       = "opens_seen"
 	fileMapTracked         = "tracked"
+	fileProgHandleChmod    = "handle_chmod"
 	fileProgHandleFileOpen = "handle_file_open"
+	fileProgHandleLink     = "handle_link"
+	fileProgHandleMkdir    = "handle_mkdir"
+	fileProgHandleRename   = "handle_rename"
+	fileProgHandleRmdir    = "handle_rmdir"
+	fileProgHandleSymlink  = "handle_symlink"
+	fileProgHandleUnlink   = "handle_unlink"
 	fileVarUnusedFile      = "unused_file"
 )
 
@@ -110,7 +121,14 @@ type fileSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type fileProgramSpecs struct {
+	HandleChmod    *ebpf.ProgramSpec `ebpf:"handle_chmod"`
 	HandleFileOpen *ebpf.ProgramSpec `ebpf:"handle_file_open"`
+	HandleLink     *ebpf.ProgramSpec `ebpf:"handle_link"`
+	HandleMkdir    *ebpf.ProgramSpec `ebpf:"handle_mkdir"`
+	HandleRename   *ebpf.ProgramSpec `ebpf:"handle_rename"`
+	HandleRmdir    *ebpf.ProgramSpec `ebpf:"handle_rmdir"`
+	HandleSymlink  *ebpf.ProgramSpec `ebpf:"handle_symlink"`
+	HandleUnlink   *ebpf.ProgramSpec `ebpf:"handle_unlink"`
 }
 
 // fileMapSpecs contains maps before they are loaded into the kernel.
@@ -179,12 +197,26 @@ type fileVariables struct {
 //
 // It can be passed to loadFileObjects or ebpf.CollectionSpec.LoadAndAssign.
 type filePrograms struct {
+	HandleChmod    *ebpf.Program `ebpf:"handle_chmod"`
 	HandleFileOpen *ebpf.Program `ebpf:"handle_file_open"`
+	HandleLink     *ebpf.Program `ebpf:"handle_link"`
+	HandleMkdir    *ebpf.Program `ebpf:"handle_mkdir"`
+	HandleRename   *ebpf.Program `ebpf:"handle_rename"`
+	HandleRmdir    *ebpf.Program `ebpf:"handle_rmdir"`
+	HandleSymlink  *ebpf.Program `ebpf:"handle_symlink"`
+	HandleUnlink   *ebpf.Program `ebpf:"handle_unlink"`
 }
 
 func (p *filePrograms) Close() error {
 	return _FileClose(
+		p.HandleChmod,
 		p.HandleFileOpen,
+		p.HandleLink,
+		p.HandleMkdir,
+		p.HandleRename,
+		p.HandleRmdir,
+		p.HandleSymlink,
+		p.HandleUnlink,
 	)
 }
 

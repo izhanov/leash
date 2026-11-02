@@ -41,14 +41,24 @@ type Exit struct {
 	CoreDump bool `json:"core_dump,omitempty"`
 }
 
-// File is an action on a file by a tracked process.
+// File is an action on a file by a tracked process, reported when the kernel
+// checks it, so the action may still fail.
 type File struct {
-	Op   string `json:"op"` // "open"
+	// Op is open, rename, unlink, mkdir, rmdir, chmod, link or symlink.
+	Op   string `json:"op"`
 	Path string `json:"path"`
 	// PathTruncated means Path lost its leading components: the file was
 	// nested too deep or its path was too long.
-	PathTruncated bool     `json:"path_truncated,omitempty"`
-	Flags         []string `json:"flags,omitempty"`
-	Dev           string   `json:"dev"` // major:minor
-	Ino           uint64   `json:"ino"`
+	PathTruncated bool `json:"path_truncated,omitempty"`
+	// Target is the new path for rename and link, and the contents of the
+	// link for symlink, as written: possibly relative or dangling.
+	Target          string `json:"target,omitempty"`
+	TargetTruncated bool   `json:"target_truncated,omitempty"`
+	// Flags are open(2) flags for open and renameat2(2) flags for rename.
+	Flags []string `json:"flags,omitempty"`
+	// Mode is the permission bits in octal for mkdir and chmod.
+	Mode string `json:"mode,omitempty"`
+	Dev  string `json:"dev"` // major:minor
+	// Ino is 0 when the file does not exist yet: mkdir, symlink.
+	Ino uint64 `json:"ino,omitempty"`
 }
