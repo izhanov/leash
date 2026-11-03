@@ -1,0 +1,90 @@
+# Rules for every session. Patterns are absolute paths, or start with ~/
+# (the home of the process's user) or **/ (any directory). * and ? match
+# within one path component, ** matches any number of them, {uid} is the
+# process's user id.
+
+# Never hidden, whatever the class.
+sensitive:
+  - ~/.ssh/**
+  - ~/.gnupg/**
+  - ~/.aws/**
+  - ~/.azure/**
+  - ~/.config/gcloud/**
+  - ~/.kube/config
+  - ~/.docker/config.json
+  - ~/.netrc
+  - ~/.git-credentials
+  - ~/.config/gh/hosts.yml
+  - ~/.pgpass
+  - "**/.env"
+  - "**/.env.*"
+  - "**/id_rsa*"
+  - "**/id_ed25519*"
+  - /etc/shadow
+  - /etc/gshadow
+  - /etc/sudoers
+  - /etc/sudoers.d/**
+  - /run/credentials/**
+  - /run/secrets/**
+  - /var/run/secrets/**
+
+# The system as programs see it when they start: libraries, configuration,
+# locales, /proc. Noise only when read; any change here is the agent's work.
+system:
+  read:
+    - /usr/**
+    - /lib/**
+    - /lib64/**
+    - /bin/**
+    - /sbin/**
+    - /etc/**
+    - /opt/**
+    - /snap/**
+    - /proc/**
+    - /sys/**
+    - /dev/**
+    - /run/**
+    - /var/lib/**
+    - /var/cache/**
+    - /
+  any:
+    - /dev/null
+    - /dev/zero
+    - /dev/random
+    - /dev/urandom
+    - /dev/tty
+    - /dev/pts/*
+    - /dev/ptmx
+    - /dev/fd/*
+    - /proc/self/**
+    - /proc/thread-self/**
+
+# Caches, dependencies and build output of compilers and package managers.
+toolchain:
+  - "**/__pycache__/**"
+  - "**/.pytest_cache/**"
+  - "**/.mypy_cache/**"
+  - "**/.ruff_cache/**"
+  - "**/.venv/**"
+  - "**/venv/lib/**"
+  - "**/site-packages/**"
+  - "**/dist-packages/**"
+  - "**/node_modules/**"
+  - "**/.bundle/**"
+  - ~/.cache/**
+  - ~/go/pkg/**
+  - ~/.npm/**
+  - ~/.cargo/registry/**
+  - ~/.rustup/**
+  - ~/.gem/**
+  - ~/.local/share/gem/**
+  - ~/.rbenv/**
+  - ~/.pyenv/**
+  - /tmp/pip-*/**
+  - /tmp/go-build*/**
+  - /tmp/node-compile-cache/**
+
+# Insides of version control; the git commands themselves stay visible.
+vcs:
+  - "**/.git"
+  - "**/.git/**"

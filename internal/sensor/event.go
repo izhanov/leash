@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// Event is one decoded kernel event. Exactly one of Exec, Fork, Exit, File
-// and Connect is set.
+// Event is one decoded kernel event, or a summary leashd makes of hidden
+// ones. Exactly one of Exec, Fork, Exit, File, Connect and Summary is set.
 type Event struct {
 	Time     time.Time `json:"time"`
 	Type     string    `json:"type"`
@@ -18,12 +18,18 @@ type Event struct {
 	CgroupID uint64    `json:"cgroup_id"`
 	Comm     string    `json:"comm"`
 	Session  SessionID `json:"session,omitempty"`
+	// Class tells the agent's work from the noise around it; see package
+	// classify. Empty until classified.
+	Class string `json:"class,omitempty"`
+	// Sensitive means the event touched secrets, whatever its class.
+	Sensitive bool `json:"sensitive,omitempty"`
 
 	Exec    *Exec    `json:"exec,omitempty"`
 	Fork    *Fork    `json:"fork,omitempty"`
 	Exit    *Exit    `json:"exit,omitempty"`
 	File    *File    `json:"file,omitempty"`
 	Connect *Connect `json:"connect,omitempty"`
+	Summary *Summary `json:"summary,omitempty"`
 }
 
 // SessionID is the agent session of a process, 0 if it is not tracked. JSON
@@ -62,6 +68,7 @@ type Exit struct {
 // checks it, so the action may still fail.
 type File struct {
 	// Op is open, rename, unlink, mkdir, rmdir, chmod, link or symlink.
+	// leashd folds runs of raw events into write and scan; see Folded.
 	Op   string `json:"op"`
 	Path string `json:"path"`
 	// PathTruncated means Path lost its leading components: the file was
@@ -78,6 +85,11 @@ type File struct {
 	Dev  string `json:"dev"` // major:minor
 	// Ino is 0 when the file does not exist yet: mkdir, symlink.
 	Ino uint64 `json:"ino,omitempty"`
+	// Via is the temporary file a write created and renamed over Path.
+	Via string `json:"via,omitempty"`
+	// Folded is the number of raw events a write or scan stands for: a
+	// scan opened that many directories under Path.
+	Folded int `json:"folded,omitempty"`
 }
 
 // Connect is a connect(2) to an IPv4 or IPv6 address, reported before the
@@ -89,4 +101,10 @@ type Connect struct {
 	Endpoint string `json:"endpoint,omitempty"`
 	// Detected means this connect found the agent and started its session.
 	Detected bool `json:"detected,omitempty"`
+}
+
+// Summary counts the events of a session that leashd did not print, by
+// class, since the previous summary.
+type Summary struct {
+	Hidden map[string]int `json:"hidden"`
 }

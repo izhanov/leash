@@ -1,0 +1,35 @@
+# Claude Code: https://docs.claude.com/en/docs/claude-code
+agent: claude-code
+
+# Names of the agent process. A session takes this profile once one of
+# them shows up in it.
+comm: [claude]
+
+internal:
+  # The agent's state, settings and scratch space, whoever in the session
+  # touches them: the shell that runs the model's commands reads a snapshot
+  # from ~/.claude and writes its cwd to /tmp/claude-{uid}.
+  paths:
+    - ~/.claude/**
+    - ~/.claude.json
+    - ~/.claude.json.*
+    - ~/.local/share/claude/**
+    - ~/.local/state/claude/**
+    - ~/.cache/claude/**
+    - ~/.cache/claude-cli-nodejs/**
+    - /tmp/claude-{uid}/**
+    - /tmp/claude-{uid}
+  # Programs the agent process runs by itself, with all their descendants:
+  # git status polling, IDE and platform probes. The model's commands go
+  # through bash, and its search tools are the agent's own binary.
+  exec: [git, sh, dpkg, dpkg-query]
+
+# Files of the agent: sensitive when anything but the agent process touches
+# them, internal when it does.
+private:
+  - ~/.claude/.credentials.json
+  - ~/.claude/settings.json
+  - ~/.claude/settings.local.json
+  - "**/.claude/settings.json"
+  - "**/.claude/settings.local.json"
+  - ~/.claude/hooks/**
