@@ -1,5 +1,6 @@
 // Events from leashd to a collector. leashd batches events and pushes each
-// batch until the collector stores it.
+// batch until the collector stores it. Every call carries the account's
+// ingest key in the metadata: "authorization: Bearer <key>".
 syntax = "proto3";
 
 package leash.v1;
@@ -23,6 +24,8 @@ message PushRequest {
   repeated Event events = 4;
   // Events lost since leashd started: full ring buffer or full export queue.
   uint64 dropped = 5;
+  // Events of these classes are sent in full; the rest only as summaries.
+  repeated Class sent_classes = 6;
 }
 
 message PushResponse {}
@@ -47,6 +50,9 @@ message Event {
   uint32 uid = 6;
   uint64 cgroup_id = 7;
   string comm = 8;
+  Class class = 9;
+  // The event touched secrets, whatever its class.
+  bool sensitive = 16;
 
   oneof kind {
     Exec exec = 10;
@@ -54,11 +60,28 @@ message Event {
     Exit exit = 12;
     File file = 13;
     Connect connect = 14;
+    Summary summary = 15;
   }
+}
+
+// What an event is to the agent's work: the work itself, or noise around it.
+enum Class {
+  CLASS_UNSPECIFIED = 0;
+  // Reading the system: libraries, /etc, /proc, devices.
+  CLASS_SYSTEM = 1;
+  // Caches and dependencies of compilers and package managers.
+  CLASS_TOOLCHAIN = 2;
+  // Insides of version control.
+  CLASS_VCS = 3;
+  // What the agent does for itself rather than for the model.
+  CLASS_AGENT_INTERNAL = 4;
+  // The agent's work.
+  CLASS_WORKSPACE = 5;
 }
 
 message Exec {
   string filename = 1;
+  // Values that look like secrets are replaced with "<redacted>".
   repeated string args = 2;
   // args holds only a prefix of argv; args_size is the full argv size.
   bool args_truncated = 3;
@@ -86,6 +109,10 @@ enum FileOp {
   FILE_OP_CHMOD = 6;
   FILE_OP_LINK = 7;
   FILE_OP_SYMLINK = 8;
+  // Folded by leashd: a file created and renamed over path.
+  FILE_OP_WRITE = 9;
+  // Folded by leashd: directories opened one after another under path.
+  FILE_OP_SCAN = 10;
 }
 
 // Reported when the kernel checks the action, so it may still fail.
@@ -104,6 +131,10 @@ message File {
   uint32 dev_minor = 9;
   // 0 if the file does not exist yet: mkdir, symlink.
   uint64 ino = 10;
+  // write: the temporary file renamed over path.
+  string via = 11;
+  // write, scan: how many raw events this one stands for.
+  uint32 folded = 12;
 }
 
 // connect(2) to an IPv4 or IPv6 address, reported before the connection is
@@ -115,4 +146,15 @@ message Connect {
   string endpoint = 3;
   // This connect found the agent and started its session.
   bool detected = 4;
+}
+
+// Events of the session that leashd did not send, by class, since the
+// previous summary.
+message Summary {
+  repeated Hidden hidden = 1;
+}
+
+message Hidden {
+  Class class = 1;
+  uint64 count = 2;
 }

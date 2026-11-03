@@ -10,47 +10,52 @@ import (
 	"github.com/izhanov/leash/internal/sensor"
 )
 
-// summaryEvery is how often a Pipeline reports what it hid.
+// summaryEvery is how often an Output reports what it hid.
 const summaryEvery = 10 * time.Second
 
-// Pipeline classifies events, folds them unless raw, and passes on those
-// of the classes it shows and every sensitive one. It counts the rest by
-// session and class, and passes on the counts as summary events. When it
-// shows only some classes, it drops events outside sessions. It is safe for
-// concurrent use.
+// Pipeline classifies events, folds them unless raw, and passes them to
+// its outputs. It is safe for concurrent use.
 type Pipeline struct {
 	mu   sync.Mutex
 	c    *Classifier
-	f    *Folder         // nil when raw
-	show map[string]bool // nil shows everything
-	out  func(sensor.Event)
+	f    *Folder // nil when raw
+	outs []*Output
 
-	hidden      map[sensor.SessionID]map[string]int
 	lastSummary time.Time
 }
 
-// NewPipeline passes events to out. show lists classes, or is empty for
-// all of them.
-func NewPipeline(rules *Rules, raw bool, show []string, out func(sensor.Event)) (*Pipeline, error) {
-	p := &Pipeline{
-		c:           New(rules, nil),
-		out:         out,
-		hidden:      map[sensor.SessionID]map[string]int{},
-		lastSummary: time.Now(),
-	}
-	if !raw {
-		p.f = NewFolder(p.c, p.pass)
-	}
+// Output passes on the events of the classes it shows and every sensitive
+// one. It counts the rest by session and class, and passes on the counts
+// as summary events. When it shows only some classes, it drops events
+// outside sessions.
+type Output struct {
+	show   map[string]bool // nil shows everything
+	out    func(sensor.Event)
+	hidden map[sensor.SessionID]map[string]int
+}
+
+// NewOutput passes events to out. show lists classes, or is empty for all
+// of them.
+func NewOutput(show []string, out func(sensor.Event)) (*Output, error) {
+	o := &Output{out: out, hidden: map[sensor.SessionID]map[string]int{}}
 	if len(show) > 0 {
-		p.show = map[string]bool{}
+		o.show = map[string]bool{}
 		for _, s := range show {
 			if !slices.Contains(Classes, s) {
 				return nil, fmt.Errorf("unknown class %q, want one of %v", s, Classes)
 			}
-			p.show[s] = true
+			o.show[s] = true
 		}
 	}
-	return p, nil
+	return o, nil
+}
+
+func NewPipeline(rules *Rules, raw bool, outs ...*Output) *Pipeline {
+	p := &Pipeline{c: New(rules, nil), outs: outs, lastSummary: time.Now()}
+	if !raw {
+		p.f = NewFolder(p.c, p.pass)
+	}
+	return p
 }
 
 func (p *Pipeline) Push(ev sensor.Event) {
@@ -89,34 +94,46 @@ func (p *Pipeline) Close() {
 }
 
 func (p *Pipeline) pass(ev sensor.Event) {
-	if p.show != nil && ev.Session == 0 {
+	for _, o := range p.outs {
+		o.pass(ev)
+	}
+}
+
+func (p *Pipeline) summarize(now time.Time) {
+	p.lastSummary = now
+	for _, o := range p.outs {
+		o.summarize(now)
+	}
+}
+
+func (o *Output) pass(ev sensor.Event) {
+	if o.show != nil && ev.Session == 0 {
 		return
 	}
-	if p.show == nil || p.show[ev.Class] || ev.Sensitive {
-		p.out(ev)
+	if o.show == nil || o.show[ev.Class] || ev.Sensitive {
+		o.out(ev)
 		return
 	}
 	n := 1
 	if ev.File != nil && ev.File.Folded > 0 {
 		n = ev.File.Folded
 	}
-	h := p.hidden[ev.Session]
+	h := o.hidden[ev.Session]
 	if h == nil {
 		h = map[string]int{}
-		p.hidden[ev.Session] = h
+		o.hidden[ev.Session] = h
 	}
 	h[ev.Class] += n
 }
 
-func (p *Pipeline) summarize(now time.Time) {
-	p.lastSummary = now
-	for _, s := range slices.Sorted(maps.Keys(p.hidden)) {
-		p.out(sensor.Event{
+func (o *Output) summarize(now time.Time) {
+	for _, s := range slices.Sorted(maps.Keys(o.hidden)) {
+		o.out(sensor.Event{
 			Time:    now,
 			Type:    "summary",
 			Session: s,
-			Summary: &sensor.Summary{Hidden: p.hidden[s]},
+			Summary: &sensor.Summary{Hidden: o.hidden[s]},
 		})
 	}
-	clear(p.hidden)
+	clear(o.hidden)
 }

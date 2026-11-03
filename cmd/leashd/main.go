@@ -1,8 +1,8 @@
 //go:build linux
 
-// Command leashd is the leash node daemon. For now it loads the sensors
-// and prints events to stdout as JSON lines, classified and folded; stats
-// go to stderr.
+// Command leashd is the leash node daemon. It loads the sensors and prints
+// events to stdout as JSON lines, classified and folded, and sends them to a
+// collector if given one; stats go to stderr.
 package main
 
 import (
@@ -19,9 +19,13 @@ import (
 
 	"github.com/izhanov/leash/internal/classify"
 	"github.com/izhanov/leash/internal/detect"
+	"github.com/izhanov/leash/internal/export"
 	"github.com/izhanov/leash/internal/loader"
 	"github.com/izhanov/leash/internal/sensor"
 )
+
+// version is set at build time: -ldflags "-X main.version=v0.1.0".
+var version = "dev"
 
 const statsInterval = 10 * time.Second
 
@@ -48,6 +52,10 @@ func run() error {
 	show := flag.String("show", "", "comma-separated classes to print: system, toolchain, vcs, agent_internal, workspace; empty prints all. Sensitive events are always printed")
 	raw := flag.Bool("raw", false, "print raw events: do not fold writes, scans and forks")
 	profiles := flag.String("profiles", "", "directory with YAML rules that replace or add to the built-in ones")
+	cloud := flag.String("cloud", "", "collector host:port to send agent sessions to; empty sends nothing")
+	cloudKey := flag.String("cloud-key-file", "/etc/leash/key", "file with the account's ingest key")
+	cloudCA := flag.String("cloud-ca", "", "PEM file with the CA of the collector's certificate; empty uses the system's")
+	cloudShow := flag.String("cloud-show", "workspace", "comma-separated classes to send in full; the rest go as summaries. Sensitive events are always sent")
 	flag.Parse()
 
 	endpoints, err := detect.ParseEndpoints(splitList(*llm))
@@ -61,7 +69,7 @@ func run() error {
 		return err
 	}
 	enc := json.NewEncoder(os.Stdout)
-	pipe, err := classify.NewPipeline(rules, *raw, splitList(*show), func(ev sensor.Event) {
+	stdout, err := classify.NewOutput(splitList(*show), func(ev sensor.Event) {
 		if err := enc.Encode(ev); err != nil {
 			slog.Error("write event", "err", err)
 		}
@@ -69,6 +77,26 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	outs := []*classify.Output{stdout}
+
+	// s counts kernel losses for the collector once it exists.
+	var s *sensor.Sensor
+	var exp *export.Exporter
+	if *cloud != "" {
+		exp, err = newExporter(*cloud, *cloudKey, *cloudCA, splitList(*cloudShow), func() uint64 {
+			st, _ := s.Stats()
+			return st.Drops
+		})
+		if err != nil {
+			return err
+		}
+		o, err := classify.NewOutput(splitList(*cloudShow), exp.Send)
+		if err != nil {
+			return fmt.Errorf("-cloud-show: %w", err)
+		}
+		outs = append(outs, o)
+	}
+	pipe := classify.NewPipeline(rules, *raw, outs...)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -103,7 +131,7 @@ func run() error {
 	go r.Run(ctx)
 	go envs.Run(ctx)
 
-	s, err := sensor.New(objs, reg.Name)
+	s, err = sensor.New(objs, reg.Name)
 	if err != nil {
 		return err
 	}
@@ -111,6 +139,19 @@ func run() error {
 
 	go reportStats(ctx, s)
 	go tick(ctx, pipe)
+
+	// The exporter outlives ctx to send what the pipeline flushes at stop.
+	expCtx, stopExp := context.WithCancel(context.Background())
+	expDone := make(chan struct{})
+	if exp != nil {
+		go func() {
+			exp.Run(expCtx)
+			close(expDone)
+		}()
+		slog.Info("sending agent sessions", "collector", *cloud, "classes", *cloudShow)
+	} else {
+		close(expDone)
+	}
 
 	err = s.Run(ctx, func(ev sensor.Event) {
 		if ev.Exec != nil {
@@ -129,8 +170,32 @@ func run() error {
 		pipe.Push(ev)
 	})
 	pipe.Close()
+	stopExp()
+	<-expDone
 	logStats(s)
 	return err
+}
+
+func newExporter(addr, keyFile, ca string, classes []string, lost func() uint64) (*export.Exporter, error) {
+	if len(classes) == 0 {
+		return nil, fmt.Errorf("-cloud-show: name at least one class")
+	}
+	key, err := os.ReadFile(keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("read ingest key: %w", err)
+	}
+	k := strings.TrimSpace(string(key))
+	if k == "" {
+		return nil, fmt.Errorf("read ingest key: %s is empty", keyFile)
+	}
+	return export.New(export.Config{
+		Addr:    addr,
+		Key:     k,
+		CAFile:  ca,
+		Host:    export.LocalHost(version),
+		Classes: classes,
+		Lost:    lost,
+	})
 }
 
 func tick(ctx context.Context, p *classify.Pipeline) {

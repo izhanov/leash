@@ -141,16 +141,21 @@ func TestExitWaitsForHeld(t *testing.T) {
 	}
 }
 
-func TestPipelineShow(t *testing.T) {
+func TestPipelineOutputs(t *testing.T) {
 	r, err := Load("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out []sensor.Event
-	p, err := NewPipeline(r, true, []string{Workspace}, func(ev sensor.Event) { out = append(out, ev) })
+	var all, work []sensor.Event
+	allOut, err := NewOutput(nil, func(ev sensor.Event) { all = append(all, ev) })
 	if err != nil {
 		t.Fatal(err)
 	}
+	workOut, err := NewOutput([]string{Workspace}, func(ev sensor.Event) { work = append(work, ev) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := NewPipeline(r, true, allOut, workOut)
 	p.c.home = func(uint32) string { return home }
 	p.Push(open(10, "python", "/usr/lib/x.py", "O_RDONLY"))
 	p.Push(open(10, "python", "/usr/lib/y.py", "O_RDONLY"))
@@ -160,13 +165,16 @@ func TestPipelineShow(t *testing.T) {
 	host.Session = 0
 	p.Push(host)
 	p.Close()
-	if got := ops(out); !slices.Equal(got, []string{"open", "open", "summary"}) {
-		t.Fatalf("got %v", got)
+	if got := ops(all); !slices.Equal(got, []string{"open", "open", "open", "open", "exec"}) {
+		t.Errorf("all: got %v", got)
 	}
-	if h := out[2].Summary.Hidden; h[System] != 2 || out[2].Session != sess {
-		t.Errorf("got %v in %v", h, out[2].Session)
+	if got := ops(work); !slices.Equal(got, []string{"open", "open", "summary"}) {
+		t.Fatalf("workspace: got %v", got)
 	}
-	if _, err := NewPipeline(r, false, []string{"noise"}, nil); err == nil {
+	if h := work[2].Summary.Hidden; h[System] != 2 || work[2].Session != sess {
+		t.Errorf("got %v in %v", h, work[2].Session)
+	}
+	if _, err := NewOutput([]string{"noise"}, nil); err == nil {
 		t.Error("unknown class: no error")
 	}
 }
