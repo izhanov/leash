@@ -58,6 +58,10 @@ system:
     - /dev/fd/*
     - /proc/self/**
     - /proc/thread-self/**
+    # A thread naming itself writes its comm; the kernel reports the path
+    # with the pid, not self.
+    - /proc/*/comm
+    - /proc/*/task/*/comm
 
 # Caches, dependencies and build output of compilers and package managers.
 toolchain:
@@ -83,6 +87,7 @@ toolchain:
   - /tmp/pip-*/**
   - /tmp/go-build*/**
   - /tmp/node-compile-cache/**
+  - /tmp/pytest-of-*/**
 
 # Insides of version control; the git commands themselves stay visible.
 vcs:

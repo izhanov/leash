@@ -69,6 +69,8 @@ func TestPaths(t *testing.T) {
 		{open(10, "cat", "/home/other/.ssh/id_rsa", "O_RDONLY"), Workspace, true},
 		// A rename out of noise into the work is work.
 		{fileOp(10, "mv", "rename", home+"/proj/.git/x", home+"/proj/x"), Workspace, false},
+		{open(10, "python", "/proc/42/task/43/comm", "O_WRONLY"), System, false},
+		{open(10, "python", "/tmp/pytest-of-dev/pytest-3/test_ok0/orders.csv", "O_WRONLY", "O_CREAT"), Toolchain, false},
 	}
 	for _, tt := range tests {
 		c := newClassifier(t)
@@ -140,6 +142,24 @@ func TestProfile(t *testing.T) {
 	for i, ev := range evs {
 		if ev.Class != want[i] {
 			t.Errorf("event %d (%s %s): got %s, want %s", i, ev.Comm, ev.Type, ev.Class, want[i])
+		}
+	}
+}
+
+func TestClaudeInternalPaths(t *testing.T) {
+	c := newClassifier(t)
+	evs := classify(c,
+		open(10, "claude", "/tmp/claude-7385-cwd", "O_RDONLY"),
+		fork(10, 20, "claude"),
+		exec(20, 10, "bash"),
+		open(20, "bash", "/tmp/claude-7385-cwd", "O_WRONLY", "O_TRUNC"),
+		fileOp(10, "claude", "unlink", "/tmp/claude-skill-10-e1dy4fdoin.zip", ""),
+		fileOp(10, "claude", "chmod", "/run/user/1000/cc-socks/10.sock", ""),
+		open(10, "claude", home+"/.local/share/applications/claude-code-url-handler.desktop", "O_RDONLY"),
+	)
+	for _, i := range []int{0, 3, 4, 5, 6} {
+		if ev := evs[i]; ev.Class != AgentInternal {
+			t.Errorf("%s %s: got %s, want %s", ev.Comm, ev.File.Path, ev.Class, AgentInternal)
 		}
 	}
 }

@@ -19,6 +19,11 @@ internal:
     - ~/.cache/claude-cli-nodejs/**
     - /tmp/claude-{uid}/**
     - /tmp/claude-{uid}
+    # The shell writes its cwd here after each command, for the agent to read.
+    - /tmp/claude-*-cwd
+    - /tmp/claude-skill-*
+    - /run/user/{uid}/cc-socks/**
+    - ~/.local/share/applications/claude-code-*.desktop
   # Programs the agent process runs by itself, with all their descendants:
   # git status polling, IDE and platform probes. The model's commands go
   # through bash, and its search tools are the agent's own binary.
