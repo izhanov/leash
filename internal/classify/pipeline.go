@@ -24,10 +24,11 @@ type Pipeline struct {
 	lastSummary time.Time
 }
 
-// Output passes on the events of the classes it shows and every sensitive
-// one. It counts the rest by session and class, and passes on the counts
-// as summary events. When it shows only some classes, it drops events
-// outside sessions.
+// Output passes on the events of the classes it shows, every sensitive one,
+// and the process events (exec, fork, exit) of all classes: they are few,
+// and they show every command the agent ran. It counts the rest by session
+// and class, and passes on the counts as summary events. When it shows
+// only some classes, it drops events outside sessions.
 type Output struct {
 	show   map[string]bool // nil shows everything
 	out    func(sensor.Event)
@@ -117,7 +118,7 @@ func (o *Output) pass(ev sensor.Event) {
 	if o.show != nil && ev.Session == 0 {
 		return
 	}
-	if o.show == nil || o.show[ev.Class] || ev.Sensitive {
+	if o.show == nil || o.show[ev.Class] || ev.Sensitive || ev.Exec != nil || ev.Fork != nil || ev.Exit != nil {
 		o.out(ev)
 		return
 	}

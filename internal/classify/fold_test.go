@@ -161,18 +161,24 @@ func TestPipelineOutputs(t *testing.T) {
 	p.Push(open(10, "python", "/usr/lib/y.py", "O_RDONLY"))
 	p.Push(open(10, "cat", "/etc/shadow", "O_RDONLY"))
 	p.Push(open(10, "vim", home+"/proj/a", "O_RDWR"))
+	p.Push(exec(20, 1, "claude"))
+	p.Push(exec(21, 20, "git")) // the agent's own: agent_internal
 	host := exec(99, 1, "cron")
 	host.Session = 0
 	p.Push(host)
 	p.Close()
-	if got := ops(all); !slices.Equal(got, []string{"open", "open", "open", "open", "exec"}) {
+	if got := ops(all); !slices.Equal(got, []string{"open", "open", "open", "open", "exec", "exec", "exec"}) {
 		t.Errorf("all: got %v", got)
 	}
-	if got := ops(work); !slices.Equal(got, []string{"open", "open", "summary"}) {
+	// Process events of any class pass; host-wide ones do not.
+	if got := ops(work); !slices.Equal(got, []string{"open", "open", "exec", "exec", "summary"}) {
 		t.Fatalf("workspace: got %v", got)
 	}
-	if h := work[2].Summary.Hidden; h[System] != 2 || work[2].Session != sess {
-		t.Errorf("got %v in %v", h, work[2].Session)
+	if work[3].Class != AgentInternal {
+		t.Errorf("git exec: class %q", work[3].Class)
+	}
+	if h := work[4].Summary.Hidden; h[System] != 2 || work[4].Session != sess {
+		t.Errorf("got %v in %v", h, work[4].Session)
 	}
 	if _, err := NewOutput([]string{"noise"}, nil); err == nil {
 		t.Error("unknown class: no error")
