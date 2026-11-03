@@ -61,8 +61,11 @@ struct exit_event {
 };
 
 /* Variable size: path_len bytes of the path, then target_len bytes of the
- * target follow the struct, no NULs. The hooks run before the operation, so
- * it may still fail. */
+ * target follow the struct, no NULs. The LSM hooks run before the operation,
+ * so it may still fail. A failed open(2) comes from the syscall exit instead,
+ * with err set: the kernel may never have found the file, so ino and dev are
+ * 0, path is the name as passed to open, and target is the directory a
+ * relative name starts from (the cwd or dfd), empty for an absolute one. */
 struct file_event {
 	struct event_header hdr;
 	__u64 ino;         /* 0 if the file does not exist yet: mkdir, symlink */
@@ -70,8 +73,10 @@ struct file_event {
 	__u32 op;          /* enum file_op */
 	__u32 flags;       /* open: open(2) flags; rename: renameat2 flags */
 	__u32 mode;        /* mkdir, chmod: permission bits */
+	__s32 err;         /* open: negative errno if it failed; else 0 */
 	__u16 path_len;
-	__u16 target_len;  /* rename, link: the new path; symlink: its contents */
+	__u16 target_len;  /* rename, link: the new path; symlink: its contents;
+			    * failed open: the directory path is relative to */
 	__u8 path_truncated;
 	__u8 target_truncated;
 };

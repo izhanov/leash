@@ -65,7 +65,8 @@ type Exit struct {
 }
 
 // File is an action on a file by a tracked process, reported when the kernel
-// checks it, so the action may still fail.
+// checks it, so the action may still fail. An open that failed is reported
+// after the fact, with Error set.
 type File struct {
 	// Op is open, rename, unlink, mkdir, rmdir, chmod, link or symlink.
 	// leashd folds runs of raw events into write and scan; see Folded.
@@ -82,7 +83,11 @@ type File struct {
 	Flags []string `json:"flags,omitempty"`
 	// Mode is the permission bits in octal for mkdir and chmod.
 	Mode string `json:"mode,omitempty"`
-	Dev  string `json:"dev"` // major:minor
+	Dev  string `json:"dev,omitempty"` // major:minor; empty for a failed open
+	// Error is the errno name of an open that failed, such as ENOENT. Path
+	// is then the name the process asked for, made absolute but not
+	// resolved: there may be no such file.
+	Error string `json:"error,omitempty"`
 	// Ino is 0 when the file does not exist yet: mkdir, symlink.
 	Ino uint64 `json:"ino,omitempty"`
 	// Via is the temporary file a write created and renamed over Path.

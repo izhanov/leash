@@ -5,6 +5,7 @@ package loader
 import (
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -134,20 +135,20 @@ func Load(pin string) (*Objects, error) {
 	}
 	o.LLMEndpoints = o.net.LlmEndpoints
 
-	hooks := o.hooks()
-	for _, h := range hooks {
+	var names []string
+	for _, h := range o.hooks() {
 		l, err := h.attach()
+		if h.optional && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			o.Close()
 			return nil, fmt.Errorf("attach %s: %w", h.name, err)
 		}
 		o.links = append(o.links, l)
+		names = append(names, h.name)
 	}
 	if o.pins != nil {
-		names := make([]string, len(hooks))
-		for i, h := range hooks {
-			names[i] = h.name
-		}
 		if o.Restored, err = o.pins.replaceLinks(names, o.links); err != nil {
 			o.Close()
 			return nil, err
@@ -156,10 +157,12 @@ func Load(pin string) (*Objects, error) {
 	return o, nil
 }
 
-// hook is a program attached to a kernel hook; name is the hook's.
+// hook is a program attached to a kernel hook; name is the hook's. An
+// optional hook is skipped where the kernel does not have it.
 type hook struct {
-	name   string
-	attach func() (link.Link, error)
+	name     string
+	attach   func() (link.Link, error)
+	optional bool
 }
 
 // hooks lists the programs with the hooks they attach to. The kprobes are
@@ -172,9 +175,9 @@ func (o *Objects) hooks() []hook {
 		}
 	}
 	hooks := []hook{
-		{"sched_process_exec", tracing(o.process.HandleExec)},
-		{"sched_process_fork", tracing(o.process.HandleFork)},
-		{"sched_process_exit", tracing(o.process.HandleExit)},
+		{name: "sched_process_exec", attach: tracing(o.process.HandleExec)},
+		{name: "sched_process_fork", attach: tracing(o.process.HandleFork)},
+		{name: "sched_process_exit", attach: tracing(o.process.HandleExit)},
 	}
 	for _, k := range []struct {
 		symbol string
@@ -190,8 +193,27 @@ func (o *Objects) hooks() []hook {
 		{"security_path_symlink", o.file.HandleSymlink},
 		{"security_socket_connect", o.net.HandleConnect},
 	} {
-		hooks = append(hooks, hook{k.symbol, func() (link.Link, error) {
+		hooks = append(hooks, hook{name: k.symbol, attach: func() (link.Link, error) {
 			return link.Kprobe(k.symbol, k.prog, nil)
+		}})
+	}
+	// Failed opens: see open_exit in file.bpf.c. open and creat are x86 only.
+	for _, t := range []struct {
+		name     string
+		prog     *ebpf.Program
+		optional bool
+	}{
+		{"sys_enter_openat", o.file.HandleOpenatEnter, false},
+		{"sys_exit_openat", o.file.HandleOpenatExit, false},
+		{"sys_enter_openat2", o.file.HandleOpenat2Enter, false},
+		{"sys_exit_openat2", o.file.HandleOpenat2Exit, false},
+		{"sys_enter_open", o.file.HandleOpenEnter, true},
+		{"sys_exit_open", o.file.HandleOpenExit, true},
+		{"sys_enter_creat", o.file.HandleCreatEnter, true},
+		{"sys_exit_creat", o.file.HandleCreatExit, true},
+	} {
+		hooks = append(hooks, hook{name: t.name, optional: t.optional, attach: func() (link.Link, error) {
+			return link.Tracepoint("syscalls", t.name, t.prog, nil)
 		}})
 	}
 	return hooks

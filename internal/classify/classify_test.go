@@ -309,3 +309,34 @@ func TestSeed(t *testing.T) {
 		}
 	}
 }
+
+// The agent's own failed opens are its housekeeping; a command's are work.
+func TestFailedOpen(t *testing.T) {
+	c := newClassifier(t)
+	c.Seed([]Proc{
+		{PID: 10, PPID: 1, Comm: "claude", Session: sess},
+		{PID: 12, PPID: 10, Comm: "cat", Session: sess},
+	})
+	for _, tt := range []struct {
+		pid   uint32
+		comm  string
+		path  string
+		class string
+	}{
+		{10, "claude", home + "/proj/AGENTS.md", AgentInternal},
+		{12, "cat", home + "/proj/notes/hello.tx", Workspace},
+	} {
+		ev := open(tt.pid, tt.comm, tt.path, "O_RDONLY")
+		ev.File.Error = "ENOENT"
+		c.Classify(&ev)
+		if ev.Class != tt.class {
+			t.Errorf("%s fails to open %s: class %q, want %q", tt.comm, tt.path, ev.Class, tt.class)
+		}
+	}
+	ev := open(10, "claude", home+"/.ssh/id_rsa", "O_RDONLY")
+	ev.File.Error = "EACCES"
+	c.Classify(&ev)
+	if !ev.Sensitive {
+		t.Errorf("agent fails to open a key: not sensitive")
+	}
+}

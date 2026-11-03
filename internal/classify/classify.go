@@ -259,6 +259,14 @@ func (c *Classifier) file(ev *sensor.Event, p *proc, prof *Profile) {
 	if ev.Class == AgentInternal {
 		return
 	}
+	// The agent looks for files that may not be there: Claude Code tries
+	// AGENTS.md and CLAUDE.md in every directory up from the project. Not
+	// finding them is its own business. A command the model ran that fails
+	// to open a file is still work, it runs in a process of its own.
+	if p.agent && f.Error != "" {
+		ev.Class = AgentInternal
+		return
+	}
 
 	ev.Class = c.pathClass(u, prof, path, f.PathTruncated, readOnly(f))
 	if target != nil && (f.Op == "rename" || f.Op == "link") {

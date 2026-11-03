@@ -65,11 +65,12 @@ static __always_inline struct file_buf *file_begin(__u64 session, __u32 op,
 		    session);
 	b->e.op = op;
 	/* d_inode is NULL for a name that does not exist yet; the failed read
-	 * leaves ino at 0. */
-	b->e.ino = BPF_CORE_READ(dentry, d_inode, i_ino);
-	b->e.dev = BPF_CORE_READ(dentry, d_sb, s_dev);
+	 * leaves ino at 0. A failed open has no dentry at all. */
+	b->e.ino = dentry ? BPF_CORE_READ(dentry, d_inode, i_ino) : 0;
+	b->e.dev = dentry ? BPF_CORE_READ(dentry, d_sb, s_dev) : 0;
 	b->e.flags = 0;
 	b->e.mode = 0;
+	b->e.err = 0;
 	b->e.path_len = 0;
 	b->e.target_len = 0;
 	b->e.path_truncated = 0;
@@ -145,6 +146,156 @@ int BPF_KPROBE(handle_file_open, struct file *file)
 	put_path(b, dentry, BPF_CORE_READ(file, f_path.mnt));
 	file_submit(b);
 	return 0;
+}
+
+/* Failed opens. security_file_open runs only once the kernel has found the
+ * file and checked its permission bits, so an open that fails with ENOENT
+ * or EACCES never reaches it: `cat notes/hello.tx` on a missing file would
+ * leave no trace. The syscall tracepoints see every open; entry keeps the
+ * arguments by thread, exit reports the open if it failed. */
+struct open_args {
+	__u64 filename; /* user pointer */
+	__s32 dfd;
+	__u32 flags;
+};
+
+/* LRU: a thread killed inside open(2) never reaches the exit. */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 16384);
+	__type(key, __u32); /* tid */
+	__type(value, struct open_args);
+} open_args SEC(".maps");
+
+#define LEASH_AT_FDCWD -100
+/* creat(2) is open(2) with these flags; the values are the same on x86 and
+ * arm64. */
+#define LEASH_CREAT_FLAGS (01 | 0100 | 01000) /* O_WRONLY|O_CREAT|O_TRUNC */
+
+static __always_inline int open_enter(__u64 filename, __s32 dfd, __u32 flags)
+{
+	struct open_args a = { .filename = filename, .dfd = dfd, .flags = flags };
+	__u32 tid = (__u32)bpf_get_current_pid_tgid();
+
+	if (!current_session())
+		return 0;
+	bpf_map_update_elem(&open_args, &tid, &a, BPF_ANY);
+	return 0;
+}
+
+/* The directory a relative name starts from: the cwd for AT_FDCWD, else the
+ * directory open as dfd. 0 if there is none to be found. */
+static __always_inline struct dentry *open_base(__s32 dfd, struct vfsmount **mnt)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	struct file **fds;
+	struct file *f = NULL;
+
+	if (dfd == LEASH_AT_FDCWD) {
+		*mnt = BPF_CORE_READ(task, fs, pwd.mnt);
+		return BPF_CORE_READ(task, fs, pwd.dentry);
+	}
+	if (dfd < 0 || (__u32)dfd >= BPF_CORE_READ(task, files, fdt, max_fds))
+		return NULL;
+	fds = BPF_CORE_READ(task, files, fdt, fd);
+	bpf_probe_read_kernel(&f, sizeof(f), &fds[dfd]);
+	if (!f)
+		return NULL;
+	*mnt = BPF_CORE_READ(f, f_path.mnt);
+	return BPF_CORE_READ(f, f_path.dentry);
+}
+
+static __always_inline int open_exit(long ret)
+{
+	__u32 tid = (__u32)bpf_get_current_pid_tgid();
+	struct open_args *p, a;
+	struct file_buf *b;
+	struct dentry *base;
+	struct vfsmount *mnt = NULL;
+	__u64 sid;
+	long n;
+
+	p = bpf_map_lookup_elem(&open_args, &tid);
+	if (!p)
+		return 0;
+	a = *p;
+	bpf_map_delete_elem(&open_args, &tid);
+	if (ret >= 0)
+		return 0;
+	sid = current_session();
+	if (!sid)
+		return 0;
+
+	b = file_begin(sid, FILE_OPEN, NULL);
+	if (!b)
+		return 0;
+	b->e.flags = a.flags;
+	b->e.err = ret;
+	n = bpf_probe_read_user_str(b->paths, LEASH_PATH_MAX, (const char *)a.filename);
+	if (n <= 0)
+		return 0;
+	b->e.path_len = n - 1;
+	b->e.path_truncated = n == LEASH_PATH_MAX;
+	if (b->paths[0] != '/') {
+		base = open_base(a.dfd, &mnt);
+		if (base)
+			put_target(b, base, mnt);
+	}
+	file_submit(b);
+	return 0;
+}
+
+SEC("tracepoint/syscalls/sys_enter_openat")
+int handle_openat_enter(struct trace_event_raw_sys_enter *ctx)
+{
+	return open_enter(ctx->args[1], (__s32)ctx->args[0], (__u32)ctx->args[2]);
+}
+
+SEC("tracepoint/syscalls/sys_exit_openat")
+int handle_openat_exit(struct trace_event_raw_sys_exit *ctx)
+{
+	return open_exit(ctx->ret);
+}
+
+SEC("tracepoint/syscalls/sys_enter_openat2")
+int handle_openat2_enter(struct trace_event_raw_sys_enter *ctx)
+{
+	__u64 flags = 0;
+
+	bpf_probe_read_user(&flags, sizeof(flags),
+			    (void *)ctx->args[2] + bpf_core_field_offset(struct open_how, flags));
+	return open_enter(ctx->args[1], (__s32)ctx->args[0], (__u32)flags);
+}
+
+SEC("tracepoint/syscalls/sys_exit_openat2")
+int handle_openat2_exit(struct trace_event_raw_sys_exit *ctx)
+{
+	return open_exit(ctx->ret);
+}
+
+/* open(2) and creat(2) exist on x86 only; the loader skips them elsewhere. */
+SEC("tracepoint/syscalls/sys_enter_open")
+int handle_open_enter(struct trace_event_raw_sys_enter *ctx)
+{
+	return open_enter(ctx->args[0], LEASH_AT_FDCWD, (__u32)ctx->args[1]);
+}
+
+SEC("tracepoint/syscalls/sys_exit_open")
+int handle_open_exit(struct trace_event_raw_sys_exit *ctx)
+{
+	return open_exit(ctx->ret);
+}
+
+SEC("tracepoint/syscalls/sys_enter_creat")
+int handle_creat_enter(struct trace_event_raw_sys_enter *ctx)
+{
+	return open_enter(ctx->args[0], LEASH_AT_FDCWD, LEASH_CREAT_FLAGS);
+}
+
+SEC("tracepoint/syscalls/sys_exit_creat")
+int handle_creat_exit(struct trace_event_raw_sys_exit *ctx)
+{
+	return open_exit(ctx->ret);
 }
 
 /* Also the last step of an atomic write: Claude Code's Edit and Write create

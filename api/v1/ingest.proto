@@ -135,6 +135,9 @@ message File {
   string via = 11;
   // write, scan: how many raw events this one stands for.
   uint32 folded = 12;
+  // open: the errno name if it failed, such as ENOENT. path is then the name
+  // asked for, made absolute but not resolved, and dev and ino are 0.
+  string error = 13;
 }
 
 // connect(2) to an IPv4 or IPv6 address, reported before the connection is

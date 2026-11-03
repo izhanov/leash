@@ -109,12 +109,12 @@ func (f *Folder) Push(ev sensor.Event, now time.Time) {
 		w.evs = append(w.evs, ev)
 		return
 	}
-	if fl.Op == "open" && slices.Contains(fl.Flags, "O_CREAT") && !fl.PathTruncated {
+	if fl.Op == "open" && fl.Error == "" && slices.Contains(fl.Flags, "O_CREAT") && !fl.PathTruncated {
 		f.writes[wk] = &held{evs: []sensor.Event{ev}, since: now}
 		return
 	}
 
-	if fl.Op == "open" && slices.Contains(fl.Flags, "O_DIRECTORY") && !fl.PathTruncated && !ev.Sensitive {
+	if fl.Op == "open" && fl.Error == "" && slices.Contains(fl.Flags, "O_DIRECTORY") && !fl.PathTruncated && !ev.Sensitive {
 		sk := scanKey{ev.PID, ev.Class}
 		s := f.scans[sk]
 		if s == nil {

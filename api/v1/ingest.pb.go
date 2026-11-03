@@ -797,7 +797,10 @@ type File struct {
 	// write: the temporary file renamed over path.
 	Via string `protobuf:"bytes,11,opt,name=via,proto3" json:"via,omitempty"`
 	// write, scan: how many raw events this one stands for.
-	Folded        uint32 `protobuf:"varint,12,opt,name=folded,proto3" json:"folded,omitempty"`
+	Folded uint32 `protobuf:"varint,12,opt,name=folded,proto3" json:"folded,omitempty"`
+	// open: the errno name if it failed, such as ENOENT. path is then the name
+	// asked for, made absolute but not resolved, and dev and ino are 0.
+	Error         string `protobuf:"bytes,13,opt,name=error,proto3" json:"error,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -914,6 +917,13 @@ func (x *File) GetFolded() uint32 {
 		return x.Folded
 	}
 	return 0
+}
+
+func (x *File) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
 }
 
 // connect(2) to an IPv4 or IPv6 address, reported before the connection is
@@ -1138,7 +1148,7 @@ const file_ingest_proto_rawDesc = "" +
 	"\x04Exit\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x16\n" +
 	"\x06signal\x18\x02 \x01(\x05R\x06signal\x12\x1b\n" +
-	"\tcore_dump\x18\x03 \x01(\bR\bcoreDump\"\xc6\x02\n" +
+	"\tcore_dump\x18\x03 \x01(\bR\bcoreDump\"\xdc\x02\n" +
 	"\x04File\x12 \n" +
 	"\x02op\x18\x01 \x01(\x0e2\x10.leash.v1.FileOpR\x02op\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12%\n" +
@@ -1152,7 +1162,8 @@ const file_ingest_proto_rawDesc = "" +
 	"\x03ino\x18\n" +
 	" \x01(\x04R\x03ino\x12\x10\n" +
 	"\x03via\x18\v \x01(\tR\x03via\x12\x16\n" +
-	"\x06folded\x18\f \x01(\rR\x06folded\"i\n" +
+	"\x06folded\x18\f \x01(\rR\x06folded\x12\x14\n" +
+	"\x05error\x18\r \x01(\tR\x05error\"i\n" +
 	"\aConnect\x12\x12\n" +
 	"\x04addr\x18\x01 \x01(\fR\x04addr\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\x12\x1a\n" +

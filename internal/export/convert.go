@@ -100,6 +100,7 @@ func file(f *sensor.File) *leashv1.File {
 		Ino:             f.Ino,
 		Via:             f.Via,
 		Folded:          uint32(f.Folded),
+		Error:           f.Error,
 	}
 	if f.Mode != "" {
 		if m, err := strconv.ParseUint(f.Mode, 8, 32); err == nil {

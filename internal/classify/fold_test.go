@@ -80,6 +80,23 @@ func TestCreateWithoutRename(t *testing.T) {
 	}
 }
 
+// A failed open is reported as it is: the file was not created and the
+// directory was not read, so there is nothing to fold.
+func TestFailedOpenNotFolded(t *testing.T) {
+	f, out := folder(t)
+	failed := func(ev sensor.Event) sensor.Event {
+		ev.File.Error = "ENOENT"
+		return ev
+	}
+	push(f,
+		at(failed(open(10, "bash", home+"/proj/ro/out.txt", "O_WRONLY", "O_CREAT", "O_TRUNC")), 0),
+		at(failed(open(10, "rg", home+"/proj/gone", "O_RDONLY", "O_DIRECTORY")), 1),
+	)
+	if got := ops(*out); !slices.Equal(got, []string{"open", "open"}) {
+		t.Errorf("got %v", got)
+	}
+}
+
 func TestFoldScan(t *testing.T) {
 	f, out := folder(t)
 	for i, d := range []string{"/proj", "/proj/a", "/proj/a/b", "/proj/c", "/proj/c/d"} {
