@@ -87,9 +87,15 @@ struct connect_event {
 	__u8 detected;   /* this connect started the session */
 };
 
-/* Key of the llm_endpoints map: an LLM API address, written by leashd. */
+/* uid in endpoint_key for an endpoint that applies to every user. */
+#define LEASH_ANY_UID 0xffffffff
+
+/* Key of the llm_endpoints map: an LLM API address, written by leashd. An
+ * address found in a process's environment applies to that process's user
+ * only, so one user cannot make others' connections look like agents. */
 struct endpoint_key {
 	__u8 addr[16];   /* IPv4 in the first 4 bytes */
+	__u32 uid;       /* LEASH_ANY_UID, or the only user it applies to */
 	__u16 family;    /* AF_INET, AF_INET6 */
 	__u16 port;
 };

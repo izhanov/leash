@@ -58,11 +58,17 @@ func TestEnvEndpoints(t *testing.T) {
 
 func TestRegistryIDsAreStable(t *testing.T) {
 	r := NewRegistry([]Endpoint{{"a", 443}, {"b", 443}})
-	if id, added := r.Add(Endpoint{"c", 443}); id != 3 || !added {
-		t.Fatalf("Add(c) = %d, %v", id, added)
+	if id, added := r.Add(Endpoint{"c", 443}, 1000); id != 3 || !added {
+		t.Fatalf("Add(c, 1000) = %d, %v", id, added)
 	}
-	if id, added := r.Add(Endpoint{"a", 443}); id != 1 || added {
-		t.Fatalf("Add(a) again = %d, %v", id, added)
+	if id, added := r.Add(Endpoint{"a", 443}, 1000); id != 1 || added {
+		t.Fatalf("Add(a, 1000) for an endpoint of every user = %d, %v", id, added)
+	}
+	if id, added := r.Add(Endpoint{"c", 443}, 1001); id != 3 || !added {
+		t.Fatalf("Add(c, 1001) = %d, %v", id, added)
+	}
+	if got := r.All()[2].UIDs; len(got) != 2 || got[0] != 1000 || got[1] != 1001 {
+		t.Fatalf("users of c = %v", got)
 	}
 	if got := r.Name(2); got != "b:443" {
 		t.Fatalf("Name(2) = %q", got)

@@ -62,10 +62,13 @@ func ParseEndpoints(list []string) ([]Endpoint, error) {
 	return eps, nil
 }
 
-// Key is the BPF map key for an address. IPv4-mapped IPv6 addresses are
-// stored as IPv4, as the kernel side looks them up.
-func Key(ap netip.AddrPort) loader.EndpointKey {
-	var k loader.EndpointKey
+// AnyUID scopes an endpoint to every user, LEASH_ANY_UID in bpf/common.h.
+const AnyUID = 0xffffffff
+
+// Key is the BPF map key for an address in the scope of uid. IPv4-mapped
+// IPv6 addresses are stored as IPv4, as the kernel side looks them up.
+func Key(ap netip.AddrPort, uid uint32) loader.EndpointKey {
+	k := loader.EndpointKey{Uid: uid}
 	a := ap.Addr().Unmap()
 	if a.Is4() {
 		k.Family = unix.AF_INET
@@ -80,7 +83,7 @@ func Key(ap netip.AddrPort) loader.EndpointKey {
 }
 
 // Resolver keeps the addresses of the registry's endpoints in the BPF map,
-// with the endpoint id as value.
+// one key per address and user scope, with the endpoint id as value.
 type Resolver struct {
 	reg *Registry
 	m   *ebpf.Map
@@ -110,8 +113,8 @@ func (r *Resolver) Run(ctx context.Context) {
 // Refresh resolves all endpoints and drops the addresses DNS has not
 // returned for keepFor.
 func (r *Resolver) Refresh(ctx context.Context) {
-	for i, ep := range r.reg.All() {
-		r.Resolve(ctx, uint32(i+1), ep)
+	for _, e := range r.reg.All() {
+		r.Resolve(ctx, e.ID, e.Endpoint, e.UIDs)
 	}
 	now := time.Now()
 	r.mu.Lock()
@@ -126,9 +129,10 @@ func (r *Resolver) Refresh(ctx context.Context) {
 	}
 }
 
-// Resolve adds the addresses of endpoint id to the map. An address shared by
-// two endpoints, as on a CDN, stays with the first.
-func (r *Resolver) Resolve(ctx context.Context, id uint32, ep Endpoint) {
+// Resolve adds the addresses of endpoint id to the map in the scopes of
+// uids. An address shared by two endpoints, as on a CDN, stays with the
+// first.
+func (r *Resolver) Resolve(ctx context.Context, id uint32, ep Endpoint, uids []uint32) {
 	addrs, err := lookup(ctx, ep.Host)
 	if err != nil {
 		slog.Warn("resolve LLM endpoint", "host", ep.Host, "err", err)
@@ -138,14 +142,16 @@ func (r *Resolver) Resolve(ctx context.Context, id uint32, ep Endpoint) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, a := range addrs {
-		k := Key(netip.AddrPortFrom(a, ep.Port))
-		if _, ok := r.lastSeen[k]; !ok {
-			if err := r.m.Put(k, id); err != nil {
-				slog.Error("add LLM endpoint address", "host", ep.Host, "addr", a, "err", err)
-				continue
+		for _, uid := range uids {
+			k := Key(netip.AddrPortFrom(a, ep.Port), uid)
+			if _, ok := r.lastSeen[k]; !ok {
+				if err := r.m.Put(k, id); err != nil {
+					slog.Error("add LLM endpoint address", "host", ep.Host, "addr", a, "err", err)
+					continue
+				}
 			}
+			r.lastSeen[k] = now
 		}
-		r.lastSeen[k] = now
 	}
 }
 

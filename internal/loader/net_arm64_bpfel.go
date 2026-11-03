@@ -39,6 +39,7 @@ type netConnectEvent struct {
 type netEndpointKey struct {
 	_      structs.HostLayout
 	Addr   [16]uint8
+	Uid    uint32
 	Family uint16
 	Port   uint16
 }

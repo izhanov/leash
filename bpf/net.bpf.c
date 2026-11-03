@@ -63,7 +63,12 @@ int BPF_KPROBE(handle_connect, struct socket *sock, struct sockaddr *address, in
 	}
 
 	tgid = bpf_get_current_pid_tgid() >> 32;
+	key.uid = (__u32)bpf_get_current_uid_gid();
 	endpoint = bpf_map_lookup_elem(&llm_endpoints, &key);
+	if (!endpoint) {
+		key.uid = LEASH_ANY_UID;
+		endpoint = bpf_map_lookup_elem(&llm_endpoints, &key);
+	}
 	sid = session_of(tgid);
 	if (!sid) {
 		if (!endpoint)

@@ -79,8 +79,12 @@ func scanTCP(path string, m *ebpf.Map, byInode map[string]uint32) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
+		uid, err := strconv.ParseUint(fields[7], 10, 32)
+		if err != nil {
+			return fmt.Errorf("%s: bad uid %q", path, fields[7])
+		}
 		var ep uint32
-		if m.Lookup(Key(remote), &ep) == nil {
+		if m.Lookup(Key(remote, uint32(uid)), &ep) == nil || m.Lookup(Key(remote, AnyUID), &ep) == nil {
 			byInode[fields[9]] = ep
 		}
 	}

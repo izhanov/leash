@@ -33,6 +33,7 @@ const (
 // self-hosted APIs that no default list knows. A process is read when it
 // execs and, for those started before leashd, by a periodic scan. Only the
 // listed variables are parsed; nothing else from an environment is kept.
+// An endpoint applies to the user of the process it was found in.
 type EnvScanner struct {
 	vars     map[string]bool
 	reg      *Registry
@@ -133,9 +134,17 @@ func (s *EnvScanner) read(ctx context.Context, dir string) bool {
 	if err != nil {
 		return false // exited, or a kernel thread
 	}
+	found := s.endpoints(env)
+	if len(found) == 0 {
+		return false
+	}
+	uid, ok := procUID(dir)
+	if !ok {
+		return false
+	}
 	var added bool
-	for _, f := range s.endpoints(env) {
-		id, isNew := s.reg.Add(f.ep)
+	for _, f := range found {
+		id, isNew := s.reg.Add(f.ep, uid)
 		if !isNew {
 			if id == 0 {
 				slog.Warn("LLM endpoint registry full", "endpoint", f.ep)
@@ -143,8 +152,8 @@ func (s *EnvScanner) read(ctx context.Context, dir string) bool {
 			continue
 		}
 		slog.Info("LLM endpoint added from environment", "endpoint", f.ep,
-			"var", f.from, "pid", filepath.Base(dir))
-		s.resolver.Resolve(ctx, id, f.ep)
+			"var", f.from, "pid", filepath.Base(dir), "uid", uid)
+		s.resolver.Resolve(ctx, id, f.ep, []uint32{uid})
 		added = true
 	}
 	return added
@@ -238,6 +247,27 @@ func validHost(h string) bool {
 		}
 	}
 	return true
+}
+
+// procUID returns the real uid of the process at dir, as the kernel side
+// sees it with bpf_get_current_uid_gid.
+func procUID(dir string) (uint32, bool) {
+	data, err := os.ReadFile(dir + "/status")
+	if err != nil {
+		return 0, false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		// Uid: real effective saved fs
+		if rest, ok := strings.CutPrefix(line, "Uid:"); ok {
+			f := strings.Fields(rest)
+			if len(f) == 0 {
+				return 0, false
+			}
+			uid, err := strconv.ParseUint(f[0], 10, 32)
+			return uint32(uid), err == nil
+		}
+	}
+	return 0, false
 }
 
 // procKey is "pid/start time" from /proc/<pid>/stat, so a reused pid reads
