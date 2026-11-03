@@ -12,19 +12,23 @@ import (
 
 // Event layouts shared with bpf/common.h.
 type (
-	EventHeader = processEventHeader
-	ExecEvent   = processExecEvent
-	ForkEvent   = processForkEvent
-	ExitEvent   = processExitEvent
-	FileEvent   = fileFileEvent
+	EventHeader  = processEventHeader
+	ExecEvent    = processExecEvent
+	ForkEvent    = processForkEvent
+	ExitEvent    = processExitEvent
+	FileEvent    = fileFileEvent
+	ConnectEvent = netConnectEvent
+	// EndpointKey is a key of the LLMEndpoints map.
+	EndpointKey = netEndpointKey
 )
 
 // Event types from enum event_type in bpf/common.h.
 const (
-	EventExec = 1
-	EventFork = 2
-	EventExit = 3
-	EventFile = 4
+	EventExec    = 1
+	EventFork    = 2
+	EventExit    = 3
+	EventFile    = 4
+	EventConnect = 5
 )
 
 // File operations from enum file_op in bpf/common.h.
@@ -39,32 +43,20 @@ const (
 	FileSymlink = 8
 )
 
-// kprobes on LSM hooks. The security_path_* hooks need
-// CONFIG_SECURITY_PATH, which Ubuntu and most distributions enable.
-var fileHooks = []struct {
-	symbol string
-	prog   func(*fileObjects) *ebpf.Program
-}{
-	{"security_file_open", func(f *fileObjects) *ebpf.Program { return f.HandleFileOpen }},
-	{"security_path_rename", func(f *fileObjects) *ebpf.Program { return f.HandleRename }},
-	{"security_path_unlink", func(f *fileObjects) *ebpf.Program { return f.HandleUnlink }},
-	{"security_path_mkdir", func(f *fileObjects) *ebpf.Program { return f.HandleMkdir }},
-	{"security_path_rmdir", func(f *fileObjects) *ebpf.Program { return f.HandleRmdir }},
-	{"security_path_chmod", func(f *fileObjects) *ebpf.Program { return f.HandleChmod }},
-	{"security_path_link", func(f *fileObjects) *ebpf.Program { return f.HandleLink }},
-	{"security_path_symlink", func(f *fileObjects) *ebpf.Program { return f.HandleSymlink }},
-}
-
 // Objects are the loaded and attached BPF programs and their maps.
 type Objects struct {
 	process processObjects
 	file    fileObjects
+	net     netObjects
 	links   []link.Link
 
 	// Events is the ring buffer all programs write to.
 	Events *ebpf.Map
 	// Drops counts events lost to a full ring buffer, per CPU.
 	Drops *ebpf.Map
+	// LLMEndpoints holds LLM API addresses: EndpointKey to an endpoint id
+	// from leashd's registry.
+	LLMEndpoints *ebpf.Map
 }
 
 // Load loads the BPF programs into the kernel and attaches them.
@@ -86,23 +78,33 @@ func Load() (*Objects, error) {
 	o.Events = o.process.Events
 	o.Drops = o.process.Drops
 
-	// The file object shares the ring buffer, the drop counter and the
+	// The other objects share the ring buffer, the drop counter and the
 	// tracked set with the process object.
+	shared := &ebpf.CollectionOptions{MapReplacements: map[string]*ebpf.Map{
+		"events":  o.process.Events,
+		"drops":   o.process.Drops,
+		"tracked": o.process.Tracked,
+	}}
 	fspec, err := loadFile()
 	if err != nil {
 		o.Close()
 		return nil, err
 	}
 	fspec.Maps[fileMapFileBufs].MaxEntries = uint32(ncpu)
-	opts := &ebpf.CollectionOptions{MapReplacements: map[string]*ebpf.Map{
-		fileMapEvents:  o.process.Events,
-		fileMapDrops:   o.process.Drops,
-		fileMapTracked: o.process.Tracked,
-	}}
-	if err := fspec.LoadAndAssign(&o.file, opts); err != nil {
+	if err := fspec.LoadAndAssign(&o.file, shared); err != nil {
 		o.Close()
 		return nil, loadError("file", err)
 	}
+	nspec, err := loadNet()
+	if err != nil {
+		o.Close()
+		return nil, err
+	}
+	if err := nspec.LoadAndAssign(&o.net, shared); err != nil {
+		o.Close()
+		return nil, loadError("net", err)
+	}
+	o.LLMEndpoints = o.net.LlmEndpoints
 
 	for _, p := range []*ebpf.Program{
 		o.process.HandleExec,
@@ -117,8 +119,8 @@ func Load() (*Objects, error) {
 		o.links = append(o.links, l)
 	}
 
-	for _, h := range fileHooks {
-		l, err := link.Kprobe(h.symbol, h.prog(&o.file), nil)
+	for _, h := range o.kprobes() {
+		l, err := link.Kprobe(h.symbol, h.prog, nil)
 		if err != nil {
 			o.Close()
 			return nil, fmt.Errorf("attach %s: %w", h.symbol, err)
@@ -126,6 +128,28 @@ func Load() (*Objects, error) {
 		o.links = append(o.links, l)
 	}
 	return o, nil
+}
+
+type kprobe struct {
+	symbol string
+	prog   *ebpf.Program
+}
+
+// kprobes lists the kprobe programs with the kernel functions they attach
+// to, all LSM hooks. The security_path_* hooks need CONFIG_SECURITY_PATH,
+// which Ubuntu and most distributions enable.
+func (o *Objects) kprobes() []kprobe {
+	return []kprobe{
+		{"security_file_open", o.file.HandleFileOpen},
+		{"security_path_rename", o.file.HandleRename},
+		{"security_path_unlink", o.file.HandleUnlink},
+		{"security_path_mkdir", o.file.HandleMkdir},
+		{"security_path_rmdir", o.file.HandleRmdir},
+		{"security_path_chmod", o.file.HandleChmod},
+		{"security_path_link", o.file.HandleLink},
+		{"security_path_symlink", o.file.HandleSymlink},
+		{"security_socket_connect", o.net.HandleConnect},
+	}
 }
 
 func loadError(name string, err error) error {
@@ -142,6 +166,6 @@ func (o *Objects) Close() error {
 	for _, l := range o.links {
 		errs = append(errs, l.Close())
 	}
-	errs = append(errs, o.file.Close(), o.process.Close())
+	errs = append(errs, o.net.Close(), o.file.Close(), o.process.Close())
 	return errors.Join(errs...)
 }

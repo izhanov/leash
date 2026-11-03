@@ -14,16 +14,17 @@ import (
 )
 
 type processEventHeader struct {
-	_        structs.HostLayout
-	TimeNs   uint64
-	CgroupId uint64
-	Type     uint32
-	Pid      uint32
-	Tid      uint32
-	Ppid     uint32
-	Uid      uint32
-	Comm     [16]int8
-	_        [4]byte
+	_         structs.HostLayout
+	TimeNs    uint64
+	CgroupId  uint64
+	SessionId uint64
+	Type      uint32
+	Pid       uint32
+	Tid       uint32
+	Ppid      uint32
+	Uid       uint32
+	Comm      [16]int8
+	_         [4]byte
 }
 
 type processExecBuf struct {

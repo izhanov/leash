@@ -14,6 +14,7 @@ enum event_type {
 	EVENT_FORK = 2,
 	EVENT_EXIT = 3,
 	EVENT_FILE = 4,
+	EVENT_CONNECT = 5,
 };
 
 enum file_op {
@@ -30,6 +31,7 @@ enum file_op {
 struct event_header {
 	__u64 time_ns;   /* CLOCK_BOOTTIME */
 	__u64 cgroup_id;
+	__u64 session_id; /* agent session, 0 if the process is not tracked */
 	__u32 type;      /* enum event_type */
 	__u32 pid;       /* thread group id */
 	__u32 tid;
@@ -72,4 +74,22 @@ struct file_event {
 	__u16 target_len;  /* rename, link: the new path; symlink: its contents */
 	__u8 path_truncated;
 	__u8 target_truncated;
+};
+
+/* connect(2) to an IPv4 or IPv6 address by a tracked process, or by any
+ * process to an LLM endpoint: that connect starts its session. */
+struct connect_event {
+	struct event_header hdr;
+	__u8 addr[16];   /* IPv4 in the first 4 bytes */
+	__u32 endpoint;  /* LLM endpoint id from leashd's registry; 0 if none */
+	__u16 family;    /* AF_INET, AF_INET6 */
+	__u16 port;
+	__u8 detected;   /* this connect started the session */
+};
+
+/* Key of the llm_endpoints map: an LLM API address, written by leashd. */
+struct endpoint_key {
+	__u8 addr[16];   /* IPv4 in the first 4 bytes */
+	__u16 family;    /* AF_INET, AF_INET6 */
+	__u16 port;
 };

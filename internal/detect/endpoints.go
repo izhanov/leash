@@ -1,0 +1,159 @@
+//go:build linux
+
+// Package detect finds agents by their connections to LLM APIs. leashd
+// resolves the API names and keeps their addresses in a BPF map; the kernel
+// starts a session for a process that connects to one of them.
+package detect
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/netip"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/cilium/ebpf"
+	"golang.org/x/sys/unix"
+
+	"github.com/izhanov/leash/internal/loader"
+)
+
+// DefaultEndpoints are the APIs of the main hosted providers and a local
+// Ollama.
+const DefaultEndpoints = "api.anthropic.com:443,api.openai.com:443," +
+	"generativelanguage.googleapis.com:443,api.mistral.ai:443," +
+	"openrouter.ai:443,api.deepseek.com:443,127.0.0.1:11434"
+
+const (
+	resolveEvery   = 30 * time.Second
+	resolveTimeout = 5 * time.Second
+	// keepFor is how long an address stays after DNS stops returning it:
+	// clients still use cached answers and open connections.
+	keepFor = time.Hour
+)
+
+// Endpoint is an LLM API: a DNS name or an IP, and a port.
+type Endpoint struct {
+	Host string
+	Port uint16
+}
+
+func (e Endpoint) String() string {
+	return net.JoinHostPort(e.Host, strconv.Itoa(int(e.Port)))
+}
+
+// ParseEndpoints parses host:port pairs.
+func ParseEndpoints(list []string) ([]Endpoint, error) {
+	eps := make([]Endpoint, 0, len(list))
+	for _, s := range list {
+		host, port, err := net.SplitHostPort(s)
+		if err != nil {
+			return nil, fmt.Errorf("LLM endpoint %q: %w", s, err)
+		}
+		p, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || p == 0 {
+			return nil, fmt.Errorf("LLM endpoint %q: bad port", s)
+		}
+		eps = append(eps, Endpoint{host, uint16(p)})
+	}
+	return eps, nil
+}
+
+// Key is the BPF map key for an address. IPv4-mapped IPv6 addresses are
+// stored as IPv4, as the kernel side looks them up.
+func Key(ap netip.AddrPort) loader.EndpointKey {
+	var k loader.EndpointKey
+	a := ap.Addr().Unmap()
+	if a.Is4() {
+		k.Family = unix.AF_INET
+		b := a.As4()
+		copy(k.Addr[:], b[:])
+	} else {
+		k.Family = unix.AF_INET6
+		k.Addr = a.As16()
+	}
+	k.Port = ap.Port()
+	return k
+}
+
+// Resolver keeps the addresses of the registry's endpoints in the BPF map,
+// with the endpoint id as value.
+type Resolver struct {
+	reg *Registry
+	m   *ebpf.Map
+
+	mu       sync.Mutex
+	lastSeen map[loader.EndpointKey]time.Time
+}
+
+func NewResolver(reg *Registry, m *ebpf.Map) *Resolver {
+	return &Resolver{reg: reg, m: m, lastSeen: map[loader.EndpointKey]time.Time{}}
+}
+
+// Run calls Refresh every resolveEvery until ctx is done.
+func (r *Resolver) Run(ctx context.Context) {
+	t := time.NewTicker(resolveEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			r.Refresh(ctx)
+		}
+	}
+}
+
+// Refresh resolves all endpoints and drops the addresses DNS has not
+// returned for keepFor.
+func (r *Resolver) Refresh(ctx context.Context) {
+	for i, ep := range r.reg.All() {
+		r.Resolve(ctx, uint32(i+1), ep)
+	}
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, seen := range r.lastSeen {
+		if now.Sub(seen) > keepFor {
+			if err := r.m.Delete(k); err != nil {
+				slog.Error("drop LLM endpoint address", "err", err)
+			}
+			delete(r.lastSeen, k)
+		}
+	}
+}
+
+// Resolve adds the addresses of endpoint id to the map. An address shared by
+// two endpoints, as on a CDN, stays with the first.
+func (r *Resolver) Resolve(ctx context.Context, id uint32, ep Endpoint) {
+	addrs, err := lookup(ctx, ep.Host)
+	if err != nil {
+		slog.Warn("resolve LLM endpoint", "host", ep.Host, "err", err)
+		return
+	}
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, a := range addrs {
+		k := Key(netip.AddrPortFrom(a, ep.Port))
+		if _, ok := r.lastSeen[k]; !ok {
+			if err := r.m.Put(k, id); err != nil {
+				slog.Error("add LLM endpoint address", "host", ep.Host, "addr", a, "err", err)
+				continue
+			}
+		}
+		r.lastSeen[k] = now
+	}
+}
+
+func lookup(ctx context.Context, host string) ([]netip.Addr, error) {
+	if a, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{a}, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
+	defer cancel()
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}

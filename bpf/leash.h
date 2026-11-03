@@ -25,14 +25,30 @@ struct {
 	__type(value, __u64);
 } drops SEC(".maps");
 
-/* Processes of watched agents, by tgid: seeded by name at exec (and from
- * /proc at start), inherited at fork, removed at exit. */
+/* Session of each process of a watched agent, by tgid: a new session at exec
+ * by name (and from /proc at start), inherited at fork, removed at exit.
+ * Session ids are random, 63 bits, never 0. */
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 16384);
 	__type(key, __u32);
-	__type(value, __u8);
+	__type(value, __u64);
 } tracked SEC(".maps");
+
+static __always_inline __u64 new_session_id(void)
+{
+	__u64 id = ((__u64)bpf_get_prandom_u32() << 32 | bpf_get_prandom_u32()) >> 1;
+
+	return id ? id : 1;
+}
+
+/* 0 if the process is not tracked. */
+static __always_inline __u64 session_of(__u32 tgid)
+{
+	__u64 *sid = bpf_map_lookup_elem(&tracked, &tgid);
+
+	return sid ? *sid : 0;
+}
 
 static __always_inline void count_drop(void)
 {
@@ -46,10 +62,11 @@ static __always_inline void count_drop(void)
 /* task must be current: uid and cgroup come from current-task helpers.
  * comm is the process name: a thread may have renamed itself. */
 static __always_inline void fill_header(struct event_header *h, __u32 type,
-					struct task_struct *task)
+					struct task_struct *task, __u64 session)
 {
 	h->time_ns = bpf_ktime_get_boot_ns();
 	h->cgroup_id = bpf_get_current_cgroup_id();
+	h->session_id = session;
 	h->type = type;
 	h->pid = BPF_CORE_READ(task, tgid);
 	h->tid = BPF_CORE_READ(task, pid);

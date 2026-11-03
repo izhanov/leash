@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/netip"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -22,6 +23,8 @@ import (
 type Sensor struct {
 	objs *loader.Objects
 	rd   *ringbuf.Reader
+	// endpoint names an LLM endpoint by its id in the BPF map value.
+	endpoint func(id uint32) string
 
 	// bootOffset converts CLOCK_BOOTTIME stamps from BPF to wall clock.
 	// Taken once at start, so a later NTP step skews it.
@@ -37,7 +40,9 @@ type Stats struct {
 	Malformed uint64 `json:"malformed"`
 }
 
-func New(objs *loader.Objects) (*Sensor, error) {
+// New reads events from objs. endpoint names an LLM endpoint by its id in
+// the LLMEndpoints map.
+func New(objs *loader.Objects, endpoint func(id uint32) string) (*Sensor, error) {
 	var ts unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts); err != nil {
 		return nil, fmt.Errorf("read boot clock: %w", err)
@@ -48,7 +53,7 @@ func New(objs *loader.Objects) (*Sensor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open ring buffer: %w", err)
 	}
-	return &Sensor{objs: objs, rd: rd, bootOffset: offset}, nil
+	return &Sensor{objs: objs, rd: rd, endpoint: endpoint, bootOffset: offset}, nil
 }
 
 // Run calls emit for every event until ctx is done. emit runs on the
@@ -105,6 +110,7 @@ func (s *Sensor) decode(raw []byte) (Event, error) {
 		UID:      h.Uid,
 		CgroupID: h.CgroupId,
 		Comm:     cString(h.Comm[:]),
+		Session:  SessionID(h.SessionId),
 	}
 
 	switch h.Type {
@@ -156,10 +162,32 @@ func (s *Sensor) decode(raw []byte) (Event, error) {
 		}
 		ev.Type = "file"
 		ev.File = f
+	case loader.EventConnect:
+		var e loader.ConnectEvent
+		if err := decodeExact(raw, &e); err != nil {
+			return Event{}, err
+		}
+		ev.Type = "connect"
+		ev.Connect = s.connect(&e)
 	default:
 		return Event{}, fmt.Errorf("unknown event type %d", h.Type)
 	}
 	return ev, nil
+}
+
+func (s *Sensor) connect(e *loader.ConnectEvent) *Connect {
+	var addr netip.Addr
+	if e.Family == unix.AF_INET {
+		addr = netip.AddrFrom4([4]byte(e.Addr[:4]))
+	} else {
+		addr = netip.AddrFrom16(e.Addr)
+	}
+	return &Connect{
+		Addr:     addr.String(),
+		Port:     e.Port,
+		Endpoint: s.endpoint(e.Endpoint),
+		Detected: e.Detected != 0,
+	}
 }
 
 // decodeExact fails if the record size differs from the Go struct, which

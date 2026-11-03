@@ -46,15 +46,14 @@ const struct file_event *unused_file __attribute__((unused));
 #define LEASH_O_ACCMODE 3
 #define LEASH_PATH_MASK (LEASH_PATH_MAX - 1)
 
-static __always_inline bool current_tracked(void)
+static __always_inline __u64 current_session(void)
 {
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-
-	return bpf_map_lookup_elem(&tracked, &tgid);
+	return session_of(bpf_get_current_pid_tgid() >> 32);
 }
 
-/* Starts a record for op on dentry. The caller has checked current_tracked. */
-static __always_inline struct file_buf *file_begin(__u32 op, struct dentry *dentry)
+/* Starts a record for op on dentry in session. */
+static __always_inline struct file_buf *file_begin(__u64 session, __u32 op,
+						   struct dentry *dentry)
 {
 	struct file_buf *b;
 	__u32 cpu = bpf_get_smp_processor_id();
@@ -62,7 +61,8 @@ static __always_inline struct file_buf *file_begin(__u32 op, struct dentry *dent
 	b = bpf_map_lookup_elem(&file_bufs, &cpu);
 	if (!b)
 		return NULL;
-	fill_header(&b->e.hdr, EVENT_FILE, (struct task_struct *)bpf_get_current_task());
+	fill_header(&b->e.hdr, EVENT_FILE, (struct task_struct *)bpf_get_current_task(),
+		    session);
 	b->e.op = op;
 	/* d_inode is NULL for a name that does not exist yet; the failed read
 	 * leaves ino at 0. */
@@ -113,6 +113,7 @@ static __always_inline void file_submit(struct file_buf *b)
 SEC("kprobe/security_file_open")
 int BPF_KPROBE(handle_file_open, struct file *file)
 {
+	__u64 sid;
 	struct task_struct *task;
 	struct dentry *dentry;
 	struct file_buf *b;
@@ -120,7 +121,8 @@ int BPF_KPROBE(handle_file_open, struct file *file)
 	__u32 flags;
 	__u8 one = 1;
 
-	if (!current_tracked())
+	sid = current_session();
+	if (!sid)
 		return 0;
 
 	dentry = BPF_CORE_READ(file, f_path.dentry);
@@ -136,7 +138,7 @@ int BPF_KPROBE(handle_file_open, struct file *file)
 			return 0;
 	}
 
-	b = file_begin(FILE_OPEN, dentry);
+	b = file_begin(sid, FILE_OPEN, dentry);
 	if (!b)
 		return 0;
 	b->e.flags = flags;
@@ -151,11 +153,13 @@ SEC("kprobe/security_path_rename")
 int BPF_KPROBE(handle_rename, const struct path *old_dir, struct dentry *old_dentry,
 	       const struct path *new_dir, struct dentry *new_dentry, unsigned int flags)
 {
+	__u64 sid;
 	struct file_buf *b;
 
-	if (!current_tracked())
+	sid = current_session();
+	if (!sid)
 		return 0;
-	b = file_begin(FILE_RENAME, old_dentry);
+	b = file_begin(sid, FILE_RENAME, old_dentry);
 	if (!b)
 		return 0;
 	b->e.flags = flags;
@@ -168,11 +172,13 @@ int BPF_KPROBE(handle_rename, const struct path *old_dir, struct dentry *old_den
 SEC("kprobe/security_path_unlink")
 int BPF_KPROBE(handle_unlink, const struct path *dir, struct dentry *dentry)
 {
+	__u64 sid;
 	struct file_buf *b;
 
-	if (!current_tracked())
+	sid = current_session();
+	if (!sid)
 		return 0;
-	b = file_begin(FILE_UNLINK, dentry);
+	b = file_begin(sid, FILE_UNLINK, dentry);
 	if (!b)
 		return 0;
 	put_path(b, dentry, BPF_CORE_READ(dir, mnt));
@@ -183,11 +189,13 @@ int BPF_KPROBE(handle_unlink, const struct path *dir, struct dentry *dentry)
 SEC("kprobe/security_path_mkdir")
 int BPF_KPROBE(handle_mkdir, const struct path *dir, struct dentry *dentry, umode_t mode)
 {
+	__u64 sid;
 	struct file_buf *b;
 
-	if (!current_tracked())
+	sid = current_session();
+	if (!sid)
 		return 0;
-	b = file_begin(FILE_MKDIR, dentry);
+	b = file_begin(sid, FILE_MKDIR, dentry);
 	if (!b)
 		return 0;
 	b->e.mode = mode;
@@ -199,11 +207,13 @@ int BPF_KPROBE(handle_mkdir, const struct path *dir, struct dentry *dentry, umod
 SEC("kprobe/security_path_rmdir")
 int BPF_KPROBE(handle_rmdir, const struct path *dir, struct dentry *dentry)
 {
+	__u64 sid;
 	struct file_buf *b;
 
-	if (!current_tracked())
+	sid = current_session();
+	if (!sid)
 		return 0;
-	b = file_begin(FILE_RMDIR, dentry);
+	b = file_begin(sid, FILE_RMDIR, dentry);
 	if (!b)
 		return 0;
 	put_path(b, dentry, BPF_CORE_READ(dir, mnt));
@@ -214,13 +224,15 @@ int BPF_KPROBE(handle_rmdir, const struct path *dir, struct dentry *dentry)
 SEC("kprobe/security_path_chmod")
 int BPF_KPROBE(handle_chmod, const struct path *path, umode_t mode)
 {
+	__u64 sid;
 	struct dentry *dentry;
 	struct file_buf *b;
 
-	if (!current_tracked())
+	sid = current_session();
+	if (!sid)
 		return 0;
 	dentry = BPF_CORE_READ(path, dentry);
-	b = file_begin(FILE_CHMOD, dentry);
+	b = file_begin(sid, FILE_CHMOD, dentry);
 	if (!b)
 		return 0;
 	b->e.mode = mode;
@@ -234,12 +246,14 @@ SEC("kprobe/security_path_link")
 int BPF_KPROBE(handle_link, struct dentry *old_dentry, const struct path *new_dir,
 	       struct dentry *new_dentry)
 {
+	__u64 sid;
 	struct vfsmount *mnt;
 	struct file_buf *b;
 
-	if (!current_tracked())
+	sid = current_session();
+	if (!sid)
 		return 0;
-	b = file_begin(FILE_LINK, old_dentry);
+	b = file_begin(sid, FILE_LINK, old_dentry);
 	if (!b)
 		return 0;
 	mnt = BPF_CORE_READ(new_dir, mnt);
@@ -255,13 +269,15 @@ SEC("kprobe/security_path_symlink")
 int BPF_KPROBE(handle_symlink, const struct path *dir, struct dentry *dentry,
 	       const char *old_name)
 {
+	__u64 sid;
 	struct file_buf *b;
 	__u32 off;
 	long n;
 
-	if (!current_tracked())
+	sid = current_session();
+	if (!sid)
 		return 0;
-	b = file_begin(FILE_SYMLINK, dentry);
+	b = file_begin(sid, FILE_SYMLINK, dentry);
 	if (!b)
 		return 0;
 	put_path(b, dentry, BPF_CORE_READ(dir, mnt));

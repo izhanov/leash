@@ -309,6 +309,7 @@ type Event struct {
 	//	*Event_Fork
 	//	*Event_Exit
 	//	*Event_File
+	//	*Event_Connect
 	Kind          isEvent_Kind `protobuf_oneof:"kind"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -443,6 +444,15 @@ func (x *Event) GetFile() *File {
 	return nil
 }
 
+func (x *Event) GetConnect() *Connect {
+	if x != nil {
+		if x, ok := x.Kind.(*Event_Connect); ok {
+			return x.Connect
+		}
+	}
+	return nil
+}
+
 type isEvent_Kind interface {
 	isEvent_Kind()
 }
@@ -463,6 +473,10 @@ type Event_File struct {
 	File *File `protobuf:"bytes,13,opt,name=file,proto3,oneof"`
 }
 
+type Event_Connect struct {
+	Connect *Connect `protobuf:"bytes,14,opt,name=connect,proto3,oneof"`
+}
+
 func (*Event_Exec) isEvent_Kind() {}
 
 func (*Event_Fork) isEvent_Kind() {}
@@ -470,6 +484,8 @@ func (*Event_Fork) isEvent_Kind() {}
 func (*Event_Exit) isEvent_Kind() {}
 
 func (*Event_File) isEvent_Kind() {}
+
+func (*Event_Connect) isEvent_Kind() {}
 
 type Exec struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
@@ -766,6 +782,78 @@ func (x *File) GetIno() uint64 {
 	return 0
 }
 
+// connect(2) to an IPv4 or IPv6 address, reported before the connection is
+// made, so it may still fail.
+type Connect struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Addr  []byte                 `protobuf:"bytes,1,opt,name=addr,proto3" json:"addr,omitempty"` // 4 or 16 bytes
+	Port  uint32                 `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
+	// LLM API the address belongs to, as host:port; empty if none.
+	Endpoint string `protobuf:"bytes,3,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
+	// This connect found the agent and started its session.
+	Detected      bool `protobuf:"varint,4,opt,name=detected,proto3" json:"detected,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Connect) Reset() {
+	*x = Connect{}
+	mi := &file_ingest_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Connect) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Connect) ProtoMessage() {}
+
+func (x *Connect) ProtoReflect() protoreflect.Message {
+	mi := &file_ingest_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Connect.ProtoReflect.Descriptor instead.
+func (*Connect) Descriptor() ([]byte, []int) {
+	return file_ingest_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *Connect) GetAddr() []byte {
+	if x != nil {
+		return x.Addr
+	}
+	return nil
+}
+
+func (x *Connect) GetPort() uint32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *Connect) GetEndpoint() string {
+	if x != nil {
+		return x.Endpoint
+	}
+	return ""
+}
+
+func (x *Connect) GetDetected() bool {
+	if x != nil {
+		return x.Detected
+	}
+	return false
+}
+
 var File_ingest_proto protoreflect.FileDescriptor
 
 const file_ingest_proto_rawDesc = "" +
@@ -786,7 +874,7 @@ const file_ingest_proto_rawDesc = "" +
 	"\bhostname\x18\x03 \x01(\tR\bhostname\x12\x16\n" +
 	"\x06kernel\x18\x04 \x01(\tR\x06kernel\x12\x12\n" +
 	"\x04arch\x18\x05 \x01(\tR\x04arch\x12%\n" +
-	"\x0eleashd_version\x18\x06 \x01(\tR\rleashdVersion\"\xf1\x02\n" +
+	"\x0eleashd_version\x18\x06 \x01(\tR\rleashdVersion\"\xa0\x03\n" +
 	"\x05Event\x12.\n" +
 	"\x04time\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x1d\n" +
 	"\n" +
@@ -801,7 +889,8 @@ const file_ingest_proto_rawDesc = "" +
 	" \x01(\v2\x0e.leash.v1.ExecH\x00R\x04exec\x12$\n" +
 	"\x04fork\x18\v \x01(\v2\x0e.leash.v1.ForkH\x00R\x04fork\x12$\n" +
 	"\x04exit\x18\f \x01(\v2\x0e.leash.v1.ExitH\x00R\x04exit\x12$\n" +
-	"\x04file\x18\r \x01(\v2\x0e.leash.v1.FileH\x00R\x04fileB\x06\n" +
+	"\x04file\x18\r \x01(\v2\x0e.leash.v1.FileH\x00R\x04file\x12-\n" +
+	"\aconnect\x18\x0e \x01(\v2\x11.leash.v1.ConnectH\x00R\aconnectB\x06\n" +
 	"\x04kind\"z\n" +
 	"\x04Exec\x12\x1a\n" +
 	"\bfilename\x18\x01 \x01(\tR\bfilename\x12\x12\n" +
@@ -825,7 +914,12 @@ const file_ingest_proto_rawDesc = "" +
 	"\tdev_major\x18\b \x01(\rR\bdevMajor\x12\x1b\n" +
 	"\tdev_minor\x18\t \x01(\rR\bdevMinor\x12\x10\n" +
 	"\x03ino\x18\n" +
-	" \x01(\x04R\x03ino*\xbb\x01\n" +
+	" \x01(\x04R\x03ino\"i\n" +
+	"\aConnect\x12\x12\n" +
+	"\x04addr\x18\x01 \x01(\fR\x04addr\x12\x12\n" +
+	"\x04port\x18\x02 \x01(\rR\x04port\x12\x1a\n" +
+	"\bendpoint\x18\x03 \x01(\tR\bendpoint\x12\x1a\n" +
+	"\bdetected\x18\x04 \x01(\bR\bdetected*\xbb\x01\n" +
 	"\x06FileOp\x12\x17\n" +
 	"\x13FILE_OP_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fFILE_OP_OPEN\x10\x01\x12\x12\n" +
@@ -852,7 +946,7 @@ func file_ingest_proto_rawDescGZIP() []byte {
 }
 
 var file_ingest_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_ingest_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_ingest_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_ingest_proto_goTypes = []any{
 	(FileOp)(0),                   // 0: leash.v1.FileOp
 	(*PushRequest)(nil),           // 1: leash.v1.PushRequest
@@ -863,24 +957,26 @@ var file_ingest_proto_goTypes = []any{
 	(*Fork)(nil),                  // 6: leash.v1.Fork
 	(*Exit)(nil),                  // 7: leash.v1.Exit
 	(*File)(nil),                  // 8: leash.v1.File
-	(*timestamppb.Timestamp)(nil), // 9: google.protobuf.Timestamp
+	(*Connect)(nil),               // 9: leash.v1.Connect
+	(*timestamppb.Timestamp)(nil), // 10: google.protobuf.Timestamp
 }
 var file_ingest_proto_depIdxs = []int32{
-	3, // 0: leash.v1.PushRequest.host:type_name -> leash.v1.Host
-	4, // 1: leash.v1.PushRequest.events:type_name -> leash.v1.Event
-	9, // 2: leash.v1.Event.time:type_name -> google.protobuf.Timestamp
-	5, // 3: leash.v1.Event.exec:type_name -> leash.v1.Exec
-	6, // 4: leash.v1.Event.fork:type_name -> leash.v1.Fork
-	7, // 5: leash.v1.Event.exit:type_name -> leash.v1.Exit
-	8, // 6: leash.v1.Event.file:type_name -> leash.v1.File
-	0, // 7: leash.v1.File.op:type_name -> leash.v1.FileOp
-	1, // 8: leash.v1.Ingest.Push:input_type -> leash.v1.PushRequest
-	2, // 9: leash.v1.Ingest.Push:output_type -> leash.v1.PushResponse
-	9, // [9:10] is the sub-list for method output_type
-	8, // [8:9] is the sub-list for method input_type
-	8, // [8:8] is the sub-list for extension type_name
-	8, // [8:8] is the sub-list for extension extendee
-	0, // [0:8] is the sub-list for field type_name
+	3,  // 0: leash.v1.PushRequest.host:type_name -> leash.v1.Host
+	4,  // 1: leash.v1.PushRequest.events:type_name -> leash.v1.Event
+	10, // 2: leash.v1.Event.time:type_name -> google.protobuf.Timestamp
+	5,  // 3: leash.v1.Event.exec:type_name -> leash.v1.Exec
+	6,  // 4: leash.v1.Event.fork:type_name -> leash.v1.Fork
+	7,  // 5: leash.v1.Event.exit:type_name -> leash.v1.Exit
+	8,  // 6: leash.v1.Event.file:type_name -> leash.v1.File
+	9,  // 7: leash.v1.Event.connect:type_name -> leash.v1.Connect
+	0,  // 8: leash.v1.File.op:type_name -> leash.v1.FileOp
+	1,  // 9: leash.v1.Ingest.Push:input_type -> leash.v1.PushRequest
+	2,  // 10: leash.v1.Ingest.Push:output_type -> leash.v1.PushResponse
+	10, // [10:11] is the sub-list for method output_type
+	9,  // [9:10] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_ingest_proto_init() }
@@ -893,6 +989,7 @@ func file_ingest_proto_init() {
 		(*Event_Fork)(nil),
 		(*Event_Exit)(nil),
 		(*Event_File)(nil),
+		(*Event_Connect)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -900,7 +997,7 @@ func file_ingest_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ingest_proto_rawDesc), len(file_ingest_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   8,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -1,10 +1,13 @@
 // Package sensor reads events from the BPF ring buffer and decodes them.
 package sensor
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
-// Event is one decoded kernel event. Exactly one of Exec, Fork, Exit and File
-// is set.
+// Event is one decoded kernel event. Exactly one of Exec, Fork, Exit, File
+// and Connect is set.
 type Event struct {
 	Time     time.Time `json:"time"`
 	Type     string    `json:"type"`
@@ -14,11 +17,25 @@ type Event struct {
 	UID      uint32    `json:"uid"`
 	CgroupID uint64    `json:"cgroup_id"`
 	Comm     string    `json:"comm"`
+	Session  SessionID `json:"session,omitempty"`
 
-	Exec *Exec `json:"exec,omitempty"`
-	Fork *Fork `json:"fork,omitempty"`
-	Exit *Exit `json:"exit,omitempty"`
-	File *File `json:"file,omitempty"`
+	Exec    *Exec    `json:"exec,omitempty"`
+	Fork    *Fork    `json:"fork,omitempty"`
+	Exit    *Exit    `json:"exit,omitempty"`
+	File    *File    `json:"file,omitempty"`
+	Connect *Connect `json:"connect,omitempty"`
+}
+
+// SessionID is the agent session of a process, 0 if it is not tracked. JSON
+// has it in hex: JSON numbers lose precision past 2^53.
+type SessionID uint64
+
+func (s SessionID) String() string {
+	return fmt.Sprintf("%016x", uint64(s))
+}
+
+func (s SessionID) MarshalText() ([]byte, error) {
+	return []byte(s.String()), nil
 }
 
 type Exec struct {
@@ -61,4 +78,15 @@ type File struct {
 	Dev  string `json:"dev"` // major:minor
 	// Ino is 0 when the file does not exist yet: mkdir, symlink.
 	Ino uint64 `json:"ino,omitempty"`
+}
+
+// Connect is a connect(2) to an IPv4 or IPv6 address, reported before the
+// connection is made, so it may still fail.
+type Connect struct {
+	Addr string `json:"addr"`
+	Port uint16 `json:"port"`
+	// Endpoint is the LLM API the address belongs to, as host:port.
+	Endpoint string `json:"endpoint,omitempty"`
+	// Detected means this connect found the agent and started its session.
+	Detected bool `json:"detected,omitempty"`
 }

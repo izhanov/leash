@@ -53,6 +53,7 @@ message Event {
     Fork fork = 11;
     Exit exit = 12;
     File file = 13;
+    Connect connect = 14;
   }
 }
 
@@ -103,4 +104,15 @@ message File {
   uint32 dev_minor = 9;
   // 0 if the file does not exist yet: mkdir, symlink.
   uint64 ino = 10;
+}
+
+// connect(2) to an IPv4 or IPv6 address, reported before the connection is
+// made, so it may still fail.
+message Connect {
+  bytes addr = 1; // 4 or 16 bytes
+  uint32 port = 2;
+  // LLM API the address belongs to, as host:port; empty if none.
+  string endpoint = 3;
+  // This connect found the agent and started its session.
+  bool detected = 4;
 }

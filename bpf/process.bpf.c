@@ -52,13 +52,15 @@ int BPF_PROG(handle_exec, struct task_struct *p, pid_t old_pid,
 	unsigned long start, end;
 	__u32 cpu, size, len, tgid;
 	char comm[LEASH_COMM_LEN];
-	__u8 one = 1;
+	__u64 sid;
 
-	/* comm is the new image's name now; the helper zero-pads it. */
+	/* comm is the new image's name now; the helper zero-pads it. An agent
+	 * started by a tracked process stays in that process's session. */
+	tgid = BPF_CORE_READ(p, tgid);
 	bpf_get_current_comm(comm, sizeof(comm));
 	if (bpf_map_lookup_elem(&track_comms, comm)) {
-		tgid = BPF_CORE_READ(p, tgid);
-		bpf_map_update_elem(&tracked, &tgid, &one, BPF_ANY);
+		sid = new_session_id();
+		bpf_map_update_elem(&tracked, &tgid, &sid, BPF_NOEXIST);
 	}
 
 	cpu = bpf_get_smp_processor_id();
@@ -66,7 +68,7 @@ int BPF_PROG(handle_exec, struct task_struct *p, pid_t old_pid,
 	if (!b)
 		return 0;
 	e = &b->e;
-	fill_header(&e->hdr, EVENT_EXEC, p);
+	fill_header(&e->hdr, EVENT_EXEC, p, session_of(tgid));
 	bpf_probe_read_kernel_str(e->filename, sizeof(e->filename),
 				  BPF_CORE_READ(bprm, filename));
 
@@ -94,7 +96,7 @@ int BPF_PROG(handle_fork, struct task_struct *parent, struct task_struct *child)
 {
 	struct fork_event *e;
 	__u32 child_pid, parent_pid;
-	__u8 one = 1;
+	__u64 sid;
 
 	/* Thread creation fires this tracepoint too: only new processes matter. */
 	child_pid = BPF_CORE_READ(child, tgid);
@@ -102,8 +104,9 @@ int BPF_PROG(handle_fork, struct task_struct *parent, struct task_struct *child)
 		return 0;
 
 	parent_pid = BPF_CORE_READ(parent, tgid);
-	if (bpf_map_lookup_elem(&tracked, &parent_pid))
-		bpf_map_update_elem(&tracked, &child_pid, &one, BPF_ANY);
+	sid = session_of(parent_pid);
+	if (sid)
+		bpf_map_update_elem(&tracked, &child_pid, &sid, BPF_ANY);
 
 	/* The pid may belong to a process that exited before. Clear it even if
 	 * the event is dropped, or this process's exit would be suppressed. */
@@ -114,7 +117,7 @@ int BPF_PROG(handle_fork, struct task_struct *parent, struct task_struct *child)
 		count_drop();
 		return 0;
 	}
-	fill_header(&e->hdr, EVENT_FORK, parent);
+	fill_header(&e->hdr, EVENT_FORK, parent, sid);
 	e->child_pid = child_pid;
 
 	bpf_ringbuf_submit(e, 0);
@@ -126,6 +129,7 @@ int BPF_PROG(handle_exit, struct task_struct *p)
 {
 	struct exit_event *e;
 	__u32 tgid;
+	__u64 sid;
 	__u8 one = 1;
 
 	/* Fires for every thread. do_exit has already decremented signal->live,
@@ -134,6 +138,7 @@ int BPF_PROG(handle_exit, struct task_struct *p)
 		return 0;
 
 	tgid = BPF_CORE_READ(p, tgid);
+	sid = session_of(tgid);
 	bpf_map_delete_elem(&tracked, &tgid);
 
 	/* Threads that exit together can all see zero: the decrement and this
@@ -149,7 +154,7 @@ int BPF_PROG(handle_exit, struct task_struct *p)
 		count_drop();
 		return 0;
 	}
-	fill_header(&e->hdr, EVENT_EXIT, p);
+	fill_header(&e->hdr, EVENT_EXIT, p, sid);
 	e->exit_code = BPF_CORE_READ(p, exit_code);
 
 	bpf_ringbuf_submit(e, 0);
