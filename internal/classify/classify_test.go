@@ -247,3 +247,45 @@ func TestGlob(t *testing.T) {
 		}
 	}
 }
+
+func TestSeed(t *testing.T) {
+	c := newClassifier(t)
+	// claude ─┬─ git
+	//         ├─ sh ── sed
+	//         └─ python
+	c.Seed([]Proc{
+		{PID: 10, PPID: 1, Comm: "claude", Session: sess},
+		{PID: 11, PPID: 10, Comm: "git", Session: sess},
+		{PID: 12, PPID: 10, Comm: "sh", Session: sess},
+		{PID: 14, PPID: 10, Comm: "python", Session: sess},
+		{PID: 13, PPID: 12, Comm: "sed", Session: sess},
+	})
+	tests := []struct {
+		pid   uint32
+		comm  string
+		class string
+	}{
+		{11, "git", AgentInternal},
+		{13, "sed", AgentInternal},
+		{14, "python", Workspace},
+	}
+	for _, tt := range tests {
+		ev := open(tt.pid, tt.comm, home+"/proj/main.go", "O_WRONLY")
+		c.Classify(&ev)
+		if ev.Class != tt.class {
+			t.Errorf("%s: class %q, want %q", tt.comm, ev.Class, tt.class)
+		}
+	}
+	// Private files are the agent process's own.
+	for _, tt := range []struct {
+		pid       uint32
+		comm      string
+		sensitive bool
+	}{{10, "claude", false}, {14, "python", true}} {
+		ev := open(tt.pid, tt.comm, home+"/.claude/.credentials.json", "O_RDONLY")
+		c.Classify(&ev)
+		if ev.Sensitive != tt.sensitive {
+			t.Errorf("%s reads credentials: sensitive %v, want %v", tt.comm, ev.Sensitive, tt.sensitive)
+		}
+	}
+}

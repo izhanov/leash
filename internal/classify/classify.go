@@ -137,6 +137,29 @@ func (c *Classifier) Classify(ev *sensor.Event) {
 	}
 }
 
+// Proc is a running process in an agent session, for Seed.
+type Proc struct {
+	PID, PPID uint32
+	Comm      string
+	Session   sensor.SessionID
+}
+
+// Seed takes processes leashd did not see start, each after its parent:
+// it started after them, or restarted. A process is taken as forked by its
+// parent and then exec'd, so it gets its parent's role as at runtime.
+func (c *Classifier) Seed(procs []Proc) {
+	comms := make(map[uint32]string, len(procs))
+	for _, p := range procs {
+		if parent, ok := comms[p.PPID]; ok {
+			c.Classify(&sensor.Event{Type: "fork", PID: p.PPID, Comm: parent, Session: p.Session,
+				Fork: &sensor.Fork{ChildPID: p.PID}})
+		}
+		c.Classify(&sensor.Event{Type: "exec", PID: p.PID, PPID: p.PPID, Comm: p.Comm, Session: p.Session,
+			Exec: &sensor.Exec{}})
+		comms[p.PID] = p.Comm
+	}
+}
+
 // proc returns the state of the process of ev, starting it if it is new:
 // one leashd did not see fork. A process can join a session after its
 // first events: it was found by its connection to an LLM API.

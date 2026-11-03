@@ -49,6 +49,7 @@ type Objects struct {
 	file    fileObjects
 	net     netObjects
 	links   []link.Link
+	pins    *pins // nil when nothing is pinned
 
 	// Events is the ring buffer all programs write to.
 	Events *ebpf.Map
@@ -57,22 +58,41 @@ type Objects struct {
 	// LLMEndpoints holds LLM API addresses: EndpointKey to an endpoint id
 	// from leashd's registry.
 	LLMEndpoints *ebpf.Map
+	// Restored means the hooks of an earlier leashd were pinned and are
+	// now replaced, and the maps with them carry over their state.
+	Restored bool
 }
 
-// Load loads the BPF programs into the kernel and attaches them.
-func Load() (*Objects, error) {
+// Load loads the BPF programs into the kernel and attaches them. With pin
+// set, a bpffs directory, the hooks and the maps with state are pinned
+// there and outlive leashd (D23): pinned maps are reused, and the hooks of
+// an earlier leashd are replaced by the new ones once these are attached.
+func Load(pin string) (*Objects, error) {
 	ncpu, err := ebpf.PossibleCPU()
 	if err != nil {
 		return nil, fmt.Errorf("count CPUs: %w", err)
 	}
 
 	o := &Objects{}
+	opts := &ebpf.CollectionOptions{}
+	if pin != "" {
+		if o.pins, err = openPins(pin); err != nil {
+			return nil, err
+		}
+		opts.Maps.PinPath = o.pins.maps
+	}
 	pspec, err := loadProcess()
 	if err != nil {
+		o.Close()
 		return nil, err
 	}
 	pspec.Maps[processMapExecBufs].MaxEntries = uint32(ncpu)
-	if err := pspec.LoadAndAssign(&o.process, nil); err != nil {
+	if err := o.pins.prepare(pspec, nil); err != nil {
+		o.Close()
+		return nil, err
+	}
+	if err := pspec.LoadAndAssign(&o.process, opts); err != nil {
+		o.Close()
 		return nil, loadError("process", err)
 	}
 	o.Events = o.process.Events
@@ -80,7 +100,7 @@ func Load() (*Objects, error) {
 
 	// The other objects share the ring buffer, the drop counter and the
 	// tracked set with the process object.
-	shared := &ebpf.CollectionOptions{MapReplacements: map[string]*ebpf.Map{
+	shared := &ebpf.CollectionOptions{Maps: opts.Maps, MapReplacements: map[string]*ebpf.Map{
 		"events":  o.process.Events,
 		"drops":   o.process.Drops,
 		"tracked": o.process.Tracked,
@@ -91,6 +111,10 @@ func Load() (*Objects, error) {
 		return nil, err
 	}
 	fspec.Maps[fileMapFileBufs].MaxEntries = uint32(ncpu)
+	if err := o.pins.prepare(fspec, shared.MapReplacements); err != nil {
+		o.Close()
+		return nil, err
+	}
 	if err := fspec.LoadAndAssign(&o.file, shared); err != nil {
 		o.Close()
 		return nil, loadError("file", err)
@@ -100,46 +124,62 @@ func Load() (*Objects, error) {
 		o.Close()
 		return nil, err
 	}
+	if err := o.pins.prepare(nspec, shared.MapReplacements); err != nil {
+		o.Close()
+		return nil, err
+	}
 	if err := nspec.LoadAndAssign(&o.net, shared); err != nil {
 		o.Close()
 		return nil, loadError("net", err)
 	}
 	o.LLMEndpoints = o.net.LlmEndpoints
 
-	for _, p := range []*ebpf.Program{
-		o.process.HandleExec,
-		o.process.HandleFork,
-		o.process.HandleExit,
-	} {
-		l, err := link.AttachTracing(link.TracingOptions{Program: p})
+	hooks := o.hooks()
+	for _, h := range hooks {
+		l, err := h.attach()
 		if err != nil {
 			o.Close()
-			return nil, fmt.Errorf("attach %s: %w", p, err)
+			return nil, fmt.Errorf("attach %s: %w", h.name, err)
 		}
 		o.links = append(o.links, l)
 	}
-
-	for _, h := range o.kprobes() {
-		l, err := link.Kprobe(h.symbol, h.prog, nil)
-		if err != nil {
-			o.Close()
-			return nil, fmt.Errorf("attach %s: %w", h.symbol, err)
+	if o.pins != nil {
+		names := make([]string, len(hooks))
+		for i, h := range hooks {
+			names[i] = h.name
 		}
-		o.links = append(o.links, l)
+		if o.Restored, err = o.pins.replaceLinks(names, o.links); err != nil {
+			o.Close()
+			return nil, err
+		}
 	}
 	return o, nil
 }
 
-type kprobe struct {
-	symbol string
-	prog   *ebpf.Program
+// hook is a program attached to a kernel hook; name is the hook's.
+type hook struct {
+	name   string
+	attach func() (link.Link, error)
 }
 
-// kprobes lists the kprobe programs with the kernel functions they attach
-// to, all LSM hooks. The security_path_* hooks need CONFIG_SECURITY_PATH,
-// which Ubuntu and most distributions enable.
-func (o *Objects) kprobes() []kprobe {
-	return []kprobe{
+// hooks lists the programs with the hooks they attach to. The kprobes are
+// on LSM hooks; the security_path_* ones need CONFIG_SECURITY_PATH, which
+// Ubuntu and most distributions enable.
+func (o *Objects) hooks() []hook {
+	tracing := func(p *ebpf.Program) func() (link.Link, error) {
+		return func() (link.Link, error) {
+			return link.AttachTracing(link.TracingOptions{Program: p})
+		}
+	}
+	hooks := []hook{
+		{"sched_process_exec", tracing(o.process.HandleExec)},
+		{"sched_process_fork", tracing(o.process.HandleFork)},
+		{"sched_process_exit", tracing(o.process.HandleExit)},
+	}
+	for _, k := range []struct {
+		symbol string
+		prog   *ebpf.Program
+	}{
 		{"security_file_open", o.file.HandleFileOpen},
 		{"security_path_rename", o.file.HandleRename},
 		{"security_path_unlink", o.file.HandleUnlink},
@@ -149,7 +189,12 @@ func (o *Objects) kprobes() []kprobe {
 		{"security_path_link", o.file.HandleLink},
 		{"security_path_symlink", o.file.HandleSymlink},
 		{"security_socket_connect", o.net.HandleConnect},
+	} {
+		hooks = append(hooks, hook{k.symbol, func() (link.Link, error) {
+			return link.Kprobe(k.symbol, k.prog, nil)
+		}})
 	}
+	return hooks
 }
 
 func loadError(name string, err error) error {
@@ -160,12 +205,16 @@ func loadError(name string, err error) error {
 	return fmt.Errorf("load %s objects: %w", name, err)
 }
 
-// Close detaches the programs and releases the maps.
+// Close releases the programs and maps. Ones not pinned are detached and
+// freed; pinned ones stay in the kernel.
 func (o *Objects) Close() error {
 	var errs []error
 	for _, l := range o.links {
 		errs = append(errs, l.Close())
 	}
 	errs = append(errs, o.net.Close(), o.file.Close(), o.process.Close())
+	if o.pins != nil {
+		errs = append(errs, o.pins.close())
+	}
 	return errors.Join(errs...)
 }

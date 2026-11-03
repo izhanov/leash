@@ -58,6 +58,13 @@ func NewPipeline(rules *Rules, raw bool, outs ...*Output) *Pipeline {
 	return p
 }
 
+// Seed passes procs to the classifier; nothing reaches the outputs.
+func (p *Pipeline) Seed(procs []Proc) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.c.Seed(procs)
+}
+
 func (p *Pipeline) Push(ev sensor.Event) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

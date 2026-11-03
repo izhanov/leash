@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -56,7 +57,20 @@ func run() error {
 	cloudKey := flag.String("cloud-key-file", "/etc/leash/key", "file with the account's ingest key")
 	cloudCA := flag.String("cloud-ca", "", "PEM file with the CA of the collector's certificate; empty uses the system's")
 	cloudShow := flag.String("cloud-show", "workspace", "comma-separated classes to send in full; the rest go as summaries. Sensitive events are always sent")
+	pin := flag.String("pin", "/sys/fs/bpf/leash", "bpffs directory to pin the hooks and their state in, so that they outlive leashd; empty pins nothing")
+	unpin := flag.Bool("unpin", false, "remove what is pinned in -pin, which detaches the hooks, and exit; stop leashd first")
 	flag.Parse()
+
+	if *unpin {
+		if *pin == "" {
+			return fmt.Errorf("-unpin: -pin is empty")
+		}
+		err := loader.Unpin(*pin)
+		if errors.Is(err, loader.ErrBusy) {
+			return fmt.Errorf("%w; stop it first", err)
+		}
+		return err
+	}
 
 	endpoints, err := detect.ParseEndpoints(splitList(*llm))
 	if err != nil {
@@ -101,19 +115,26 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	objs, err := loader.Load()
+	objs, err := loader.Load(*pin)
+	if errors.Is(err, loader.ErrBusy) {
+		return fmt.Errorf(`%w; to run one more, pass -pin ""`, err)
+	}
 	if err != nil {
 		return err
 	}
 	defer objs.Close()
+	if objs.Restored {
+		slog.Info("replaced the pinned hooks of an earlier leashd", "dir", *pin)
+	}
 
-	if comms := splitList(*track); len(comms) > 0 {
-		if err := objs.Track(comms); err != nil {
-			return err
-		}
+	if err := objs.Track(splitList(*track)); err != nil {
+		return err
 	}
 
 	r := detect.NewResolver(reg, objs.LLMEndpoints)
+	if err := r.Adopt(); err != nil {
+		return err
+	}
 	envs := detect.NewEnvScanner(splitList(*llmEnv), reg, r, func() {
 		for _, d := range sweepAfter {
 			time.AfterFunc(d, func() {
@@ -130,6 +151,10 @@ func run() error {
 	}
 	go r.Run(ctx)
 	go envs.Run(ctx)
+
+	if err := seed(pipe, objs); err != nil {
+		return err
+	}
 
 	s, err = sensor.New(objs, reg.Name)
 	if err != nil {
@@ -174,6 +199,23 @@ func run() error {
 	<-expDone
 	logStats(s)
 	return err
+}
+
+// seed tells the pipeline about the processes already in sessions.
+func seed(pipe *classify.Pipeline, objs *loader.Objects) error {
+	procs, err := objs.Sessions()
+	if err != nil {
+		return err
+	}
+	seeds := make([]classify.Proc, len(procs))
+	for i, p := range procs {
+		seeds[i] = classify.Proc{PID: p.PID, PPID: p.PPID, Comm: p.Comm, Session: sensor.SessionID(p.Session)}
+	}
+	pipe.Seed(seeds)
+	if len(seeds) > 0 {
+		slog.Info("found processes in agent sessions", "count", len(seeds))
+	}
+	return nil
 }
 
 func newExporter(addr, keyFile, ca string, classes []string, lost func() uint64) (*export.Exporter, error) {

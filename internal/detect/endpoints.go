@@ -96,6 +96,25 @@ func NewResolver(reg *Registry, m *ebpf.Map) *Resolver {
 	return &Resolver{reg: reg, m: m, lastSeen: map[loader.EndpointKey]time.Time{}}
 }
 
+// Adopt takes the addresses an earlier leashd left in a pinned map. The
+// next Refresh keeps the ones DNS still returns and drops the rest.
+func (r *Resolver) Adopt() error {
+	var (
+		k  loader.EndpointKey
+		id uint32
+	)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	it := r.m.Iterate()
+	for it.Next(&k, &id) {
+		r.lastSeen[k] = time.Time{}
+	}
+	if err := it.Err(); err != nil {
+		return fmt.Errorf("read LLM endpoint addresses: %w", err)
+	}
+	return nil
+}
+
 // Run calls Refresh every resolveEvery until ctx is done.
 func (r *Resolver) Run(ctx context.Context) {
 	t := time.NewTicker(resolveEvery)
@@ -144,7 +163,8 @@ func (r *Resolver) Resolve(ctx context.Context, id uint32, ep Endpoint, uids []u
 	for _, a := range addrs {
 		for _, uid := range uids {
 			k := Key(netip.AddrPortFrom(a, ep.Port), uid)
-			if _, ok := r.lastSeen[k]; !ok {
+			// An adopted address is put again: its endpoint id may differ.
+			if seen, ok := r.lastSeen[k]; !ok || seen.IsZero() {
 				if err := r.m.Put(k, id); err != nil {
 					slog.Error("add LLM endpoint address", "host", ep.Host, "addr", a, "err", err)
 					continue

@@ -19,8 +19,9 @@ const commLen = 16 // LEASH_COMM_LEN
 
 // Track watches processes named one of names (as in /proc/<pid>/comm, at
 // most 15 bytes) and all their descendants, each such process in its own
-// session. Processes already running are found in /proc; new ones are
-// picked up at exec.
+// session, and stops watching the names an earlier leashd left in a pinned
+// map. Processes already running are found in /proc; new ones are picked
+// up at exec.
 func (o *Objects) Track(names []string) error {
 	want := make(map[string]bool, len(names))
 	for _, n := range names {
@@ -33,6 +34,9 @@ func (o *Objects) Track(names []string) error {
 			return fmt.Errorf("track %q: %w", n, err)
 		}
 		want[n] = true
+	}
+	if err := o.untrackOthers(want); err != nil {
+		return err
 	}
 
 	t, err := readProcs()
@@ -49,6 +53,62 @@ func (o *Objects) Track(names []string) error {
 		}
 	}
 	return nil
+}
+
+func (o *Objects) untrackOthers(want map[string]bool) error {
+	var (
+		key   [commLen]byte
+		v     uint8
+		stale [][commLen]byte
+	)
+	it := o.process.TrackComms.Iterate()
+	for it.Next(&key, &v) {
+		if !want[string(bytes.TrimRight(key[:], "\x00"))] {
+			stale = append(stale, key)
+		}
+	}
+	if err := it.Err(); err != nil {
+		return fmt.Errorf("read tracked names: %w", err)
+	}
+	for _, k := range stale {
+		if err := o.process.TrackComms.Delete(k); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+			return fmt.Errorf("untrack %q: %w", bytes.TrimRight(k[:], "\x00"), err)
+		}
+	}
+	return nil
+}
+
+// Proc is a running process in an agent session.
+type Proc struct {
+	PID, PPID uint32
+	Comm      string
+	Session   uint64
+}
+
+// Sessions returns the running processes in agent sessions, each after its
+// parent: the ones a new or restarted leashd did not see start.
+func (o *Objects) Sessions() ([]Proc, error) {
+	t, err := readProcs()
+	if err != nil {
+		return nil, err
+	}
+	var out []Proc
+	queue := append([]uint32(nil), t.children[0]...)
+	for len(queue) > 0 {
+		pid := queue[0]
+		queue = queue[1:]
+		var sid uint64
+		err := o.process.Tracked.Lookup(pid, &sid)
+		switch {
+		case err == nil:
+			p := t.procs[pid]
+			out = append(out, Proc{PID: pid, PPID: p.ppid, Comm: p.comm, Session: sid})
+		case !errors.Is(err, ebpf.ErrKeyNotExist):
+			return nil, fmt.Errorf("read session of pid %d: %w", pid, err)
+		}
+		queue = append(queue, t.children[pid]...)
+	}
+	return out, nil
 }
 
 // StartSession puts a running process and its descendants in a new session.
