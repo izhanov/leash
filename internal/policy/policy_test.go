@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,11 +71,73 @@ func TestResolve(t *testing.T) {
 	}
 	r := Rule{Paths: []string{"/not/there", filepath.Join(dir, "*"), filepath.Join(dir, "none-*")}}
 	want := []string{"/not/there", filepath.Join(dir, "1000"), filepath.Join(dir, "1001")}
-	got, unmatched := r.Resolve()
+	got, unmatched, over := r.Resolve()
+	if len(over) != 0 {
+		t.Errorf("over: %v", over)
+	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 	if !slices.Equal(unmatched, []string{filepath.Join(dir, "none-*")}) {
 		t.Errorf("unmatched: %v", unmatched)
+	}
+}
+
+func TestResolveGlobstar(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{"top.rb", "top.txt", "lib/a.rb", "lib/models/b.rb", "lib/models/deep/c.rb", "test/d.rb", "test/e.txt"} {
+		p := filepath.Join(dir, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A link to a directory is not followed: it would loop.
+	if err := os.Symlink(dir, filepath.Join(dir, "lib", "loop")); err != nil {
+		t.Fatal(err)
+	}
+	rel := func(paths []string) []string {
+		out := make([]string, len(paths))
+		for i, p := range paths {
+			out[i], _ = filepath.Rel(dir, p)
+		}
+		return out
+	}
+
+	for pattern, want := range map[string][]string{
+		// Any number of directories, none too.
+		"**/*.rb":           {"lib/a.rb", "lib/models/b.rb", "lib/models/deep/c.rb", "test/d.rb", "top.rb"},
+		"lib/**/*.rb":       {"lib/a.rb", "lib/models/b.rb", "lib/models/deep/c.rb"},
+		"**/models/*.rb":    {"lib/models/b.rb"},
+		"lib/**":            {"lib", "lib/models", "lib/models/deep"},
+		"*/**/c.rb":         {"lib/models/deep/c.rb"},
+		"**/models/**/*.rb": {"lib/models/b.rb", "lib/models/deep/c.rb"},
+	} {
+		got, unmatched, over := Rule{Paths: []string{filepath.Join(dir, pattern)}}.Resolve()
+		if !slices.Equal(rel(got), want) || len(unmatched) != 0 || len(over) != 0 {
+			t.Errorf("%s: got %v (unmatched %v, over %v), want %v", pattern, rel(got), unmatched, over, want)
+		}
+	}
+
+	_, unmatched, _ := Rule{Paths: []string{filepath.Join(dir, "**/*.py")}}.Resolve()
+	if len(unmatched) != 1 {
+		t.Errorf("a pattern that matches nothing: unmatched %v", unmatched)
+	}
+}
+
+func TestResolveLimit(t *testing.T) {
+	dir := t.TempDir()
+	for i := range MaxMatches + 5 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%04d.rb", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, pattern := range []string{"*.rb", "**/*.rb"} {
+		got, _, over := Rule{Paths: []string{filepath.Join(dir, pattern)}}.Resolve()
+		if len(got) != MaxMatches || len(over) != 1 {
+			t.Errorf("%s: %d paths, over %v; want %d and the pattern", pattern, len(got), over, MaxMatches)
+		}
 	}
 }

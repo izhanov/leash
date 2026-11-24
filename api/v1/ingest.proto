@@ -27,7 +27,7 @@ message PolicyRequest {
   // sends the process SIGKILL after the fact.
   string enforcer = 3;
   // What this leashd can apply: see Rule.requires. Known so far: "file",
-  // "file.glob".
+  // "file.glob", "file.globstar".
   repeated string capabilities = 4;
   // What became of the rules on this host. Sent when it changes and now
   // and then; absent means no news.
@@ -85,7 +85,8 @@ enum Effect {
 message FileAccess {
   // Absolute paths. A directory covers everything below it. With the
   // capability "file.glob" a path may have *, ? and [] in it, matched
-  // against what exists on the host, again and again.
+  // against what exists on the host, again and again. With
+  // "file.globstar" a component ** is any number of directories, none too.
   repeated string paths = 1;
   bool read = 2;
   bool write = 3;

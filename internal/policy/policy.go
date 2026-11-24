@@ -36,7 +36,17 @@ const (
 
 // Capabilities are what this leashd can apply of the collector's rules:
 // see Rule.requires in api/v1/ingest.proto.
-var Capabilities = []string{"file", "file.glob"}
+var Capabilities = []string{"file", "file.glob", "file.globstar"}
+
+// What one pattern may take. A rule holds every path a pattern matches in
+// the kernel, where there is room for a few thousand, and the patterns
+// are matched again every few seconds.
+const (
+	// MaxMatches is how many paths one pattern covers at most.
+	MaxMatches = 1000
+	// maxWalk is how many directories ** looks into at most.
+	maxWalk = 20000
+)
 
 // States of a rule on the host.
 const (
@@ -73,7 +83,8 @@ type Rule struct {
 	// Mode is Enforce, the default, or Audit.
 	Mode string `yaml:"mode"`
 	// Paths are absolute; with *, ? or [] in them they are patterns for
-	// what exists on the host.
+	// what exists on the host. ** as a whole component is any number of
+	// directories, none too: /srv/app/**/*.rb.
 	Paths []string `yaml:"paths"`
 }
 
@@ -88,19 +99,85 @@ type Policy struct {
 // Resolve gives the paths of the rule that may exist now: a plain path
 // stays, a pattern turns into what it matches. unmatched are the patterns
 // that match nothing: such a one covers nothing until something appears.
-func (r Rule) Resolve() (paths, unmatched []string) {
+// over are the patterns that match more than a rule can hold: only a part
+// of what they match is covered.
+func (r Rule) Resolve() (paths, unmatched, over []string) {
 	for _, p := range r.Paths {
 		if !strings.ContainsAny(p, "*?[") {
 			paths = append(paths, p)
 			continue
 		}
-		found, _ := filepath.Glob(p)
-		if len(found) == 0 {
+		g := globber{left: MaxMatches, walk: maxWalk}
+		found := g.expand(p)
+		slices.Sort(found)
+		found = slices.Compact(found)
+		switch {
+		case g.over:
+			over = append(over, p)
+		case len(found) == 0:
 			unmatched = append(unmatched, p)
 		}
 		paths = append(paths, found...)
 	}
-	return paths, unmatched
+	return paths, unmatched, over
+}
+
+// globber matches one pattern against the files of the host, within
+// limits: over is set when it ran into one.
+type globber struct {
+	left int // paths it may still return
+	walk int // directories ** may still look into
+	over bool
+}
+
+// expand is filepath.Glob with ** for any number of directories. Symbolic
+// links to directories are not followed.
+func (g *globber) expand(pattern string) []string {
+	segs := strings.Split(pattern, "/")
+	star := slices.Index(segs, "**")
+	if star < 0 {
+		found, _ := filepath.Glob(pattern)
+		return g.take(found)
+	}
+	base := strings.Join(segs[:star], "/")
+	if base == "" {
+		base = "/"
+	}
+	rest := strings.Join(segs[star+1:], "/")
+
+	bases := []string{base}
+	if strings.ContainsAny(base, "*?[") {
+		bases, _ = filepath.Glob(base)
+	}
+	var out []string
+	for _, b := range bases {
+		_ = filepath.WalkDir(b, func(dir string, d os.DirEntry, err error) error {
+			if err != nil || !d.IsDir() {
+				return nil // unreadable, or a file: nothing to look into
+			}
+			if g.over || g.walk == 0 {
+				g.over = true
+				return filepath.SkipAll
+			}
+			g.walk--
+			if rest == "" {
+				out = append(out, g.take([]string{dir})...)
+			} else {
+				out = append(out, g.expand(filepath.Join(dir, rest))...)
+			}
+			return nil
+		})
+	}
+	return out
+}
+
+// take returns as many of found as the limit still allows.
+func (g *globber) take(found []string) []string {
+	if len(found) > g.left {
+		found, g.over = found[:g.left], true
+	}
+	g.left -= len(found)
+	return found
 }
 
 func (r Rule) Read() bool    { return slices.Contains(r.Deny, "read") }

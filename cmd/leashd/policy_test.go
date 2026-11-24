@@ -25,14 +25,15 @@ func TestRuleStatuses(t *testing.T) {
 	}}
 	resolved := [][]string{{"/a", "/b"}, {"/a", "/gone"}, {"/gone", "/gone2"}, nil, nil}
 	unmatched := [][]string{nil, nil, nil, {"/none/*"}, nil}
+	over := [][]string{{"/a/**"}, nil, nil, nil, nil}
 	missing := map[string]bool{"/gone": true, "/gone2": true}
 
-	got := ruleStatuses(p, resolved, unmatched, missing, nil)
+	got := ruleStatuses(p, resolved, unmatched, over, missing, nil)
 	if got.Version != "v7" || len(got.Rules) != 5 {
 		t.Fatalf("got %+v", got)
 	}
 	want := []policy.RuleStatus{
-		{ID: 1, Name: "all there", State: policy.Applied},
+		{ID: 1, Name: "all there", State: policy.Applied, Detail: "/a/** matches more than 1000 files: only a part of them is covered. Use a rule on the directory"},
 		{ID: 2, Name: "one missing", State: policy.Applied, Missing: []string{"/gone"}},
 		{ID: 3, Name: "none there", State: policy.Waiting, Missing: []string{"/gone", "/gone2"}},
 		{ID: 4, Name: "pattern matches nothing", State: policy.Waiting, Missing: []string{"/none/*"}},
@@ -47,7 +48,7 @@ func TestRuleStatuses(t *testing.T) {
 
 	// The kernel refused the rules: none of them holds, but a rule that
 	// was not sent there is still only unsupported.
-	failed := ruleStatuses(p, resolved, unmatched, nil, errors.New("map full"))
+	failed := ruleStatuses(p, resolved, unmatched, over, nil, errors.New("map full"))
 	if s := failed.Rules[0]; s.State != policy.Failed || s.Detail != "map full" {
 		t.Errorf("after a failure: %+v", s)
 	}

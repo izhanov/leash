@@ -352,7 +352,7 @@ type PolicyRequest struct {
 	// sends the process SIGKILL after the fact.
 	Enforcer string `protobuf:"bytes,3,opt,name=enforcer,proto3" json:"enforcer,omitempty"`
 	// What this leashd can apply: see Rule.requires. Known so far: "file",
-	// "file.glob".
+	// "file.glob", "file.globstar".
 	Capabilities []string `protobuf:"bytes,4,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
 	// What became of the rules on this host. Sent when it changes and now
 	// and then; absent means no news.
@@ -660,7 +660,8 @@ type FileAccess struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Absolute paths. A directory covers everything below it. With the
 	// capability "file.glob" a path may have *, ? and [] in it, matched
-	// against what exists on the host, again and again.
+	// against what exists on the host, again and again. With
+	// "file.globstar" a component ** is any number of directories, none too.
 	Paths         []string `protobuf:"bytes,1,rep,name=paths,proto3" json:"paths,omitempty"`
 	Read          bool     `protobuf:"varint,2,opt,name=read,proto3" json:"read,omitempty"`
 	Write         bool     `protobuf:"varint,3,opt,name=write,proto3" json:"write,omitempty"`

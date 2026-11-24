@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -222,11 +223,12 @@ func (l *policyLoader) apply(p *policy.Policy) error {
 	var rules []loader.Rule
 	resolved := make([][]string, len(p.Rules))
 	unmatched := make([][]string, len(p.Rules))
+	over := make([][]string, len(p.Rules))
 	for i, r := range p.Rules {
 		if r.Unsupported != "" {
 			continue
 		}
-		resolved[i], unmatched[i] = r.Resolve()
+		resolved[i], unmatched[i], over[i] = r.Resolve()
 		rules = append(rules, loader.Rule{ID: policy.ID(i), Paths: resolved[i], Read: r.Read(), Write: r.Write(), Enforce: r.Enforce()})
 	}
 	for _, o := range l.own {
@@ -238,7 +240,7 @@ func (l *policyLoader) apply(p *policy.Policy) error {
 		now[m] = true
 	}
 
-	status := ruleStatuses(p, resolved, unmatched, now, err)
+	status := ruleStatuses(p, resolved, unmatched, over, now, err)
 	l.warnUnsupported(status)
 	if l.status == nil || !reflect.DeepEqual(l.status, status) {
 		l.status = status
@@ -259,15 +261,24 @@ func (l *policyLoader) apply(p *policy.Policy) error {
 			now[m] = true
 		}
 	}
+	for i, patterns := range over {
+		for _, m := range patterns {
+			if !l.missing[m] {
+				slog.Warn("policy: pattern matches more than a rule can hold, only a part is covered: use a rule on the directory",
+					"pattern", m, "rule", p.Rules[i].Name, "limit", policy.MaxMatches)
+			}
+			now[m] = true
+		}
+	}
 	l.missing = now
 	return nil
 }
 
 // ruleStatuses says what became of each rule of p: resolved are the paths
-// its rules had on the host and unmatched their patterns that matched
-// nothing, missing the paths that do not exist, err what writing them to
+// its rules had on the host, unmatched their patterns that matched
+// nothing and over the ones that matched more than a rule holds, missing the paths that do not exist, err what writing them to
 // the kernel returned.
-func ruleStatuses(p *policy.Policy, resolved, unmatched [][]string, missing map[string]bool, err error) *policy.Status {
+func ruleStatuses(p *policy.Policy, resolved, unmatched, over [][]string, missing map[string]bool, err error) *policy.Status {
 	status := &policy.Status{Version: p.Version}
 	for i, r := range p.Rules {
 		st := policy.RuleStatus{ID: r.ID, Name: r.Name, State: policy.Applied}
@@ -289,6 +300,10 @@ func ruleStatuses(p *policy.Policy, resolved, unmatched [][]string, missing map[
 			st.Missing = append(st.Missing, unmatched[i]...)
 			if covered == 0 {
 				st.State = policy.Waiting
+			}
+			if len(over[i]) > 0 {
+				st.Detail = fmt.Sprintf("%s matches more than %d files: only a part of them is covered. Use a rule on the directory",
+					strings.Join(over[i], ", "), policy.MaxMatches)
 			}
 		}
 		status.Rules = append(status.Rules, st)
