@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -36,12 +37,16 @@ type runner struct {
 	envs       *detect.EnvScanner // finds LLM endpoints in environments
 	sensor     *sensor.Sensor     // reads events from the kernel
 	stopExport func()             // stops exp once it has sent what is left
+
+	// ready is closed when every step is done and events are being read.
+	ready chan struct{}
 }
 
 // newRunner checks the config as far as it can without the kernel: a wrong
 // endpoint, class or ingest key fails here, before anything is loaded.
-func newRunner(cfg config) (*runner, error) {
-	r := &runner{cfg: cfg, stopExport: func() {}}
+// Events are printed to out.
+func newRunner(cfg config, out io.Writer) (*runner, error) {
+	r := &runner{cfg: cfg, stopExport: func() {}, ready: make(chan struct{})}
 
 	endpoints, err := detect.ParseEndpoints(cfg.llm)
 	if err != nil {
@@ -49,7 +54,7 @@ func newRunner(cfg config) (*runner, error) {
 	}
 	r.reg = detect.NewRegistry(endpoints)
 
-	r.pipe, r.exp, err = newPipeline(cfg, r.lost)
+	r.pipe, r.exp, err = newPipeline(cfg, out, r.lost)
 	if err != nil {
 		return nil, err
 	}
@@ -61,6 +66,11 @@ func newRunner(cfg config) (*runner, error) {
 func (r *runner) Run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	return r.run(ctx)
+}
+
+// run is Run until ctx is done.
+func (r *runner) run(ctx context.Context) error {
 	defer r.shutdown()
 
 	// Each step needs the ones before it. Events are read last, when all
@@ -83,6 +93,7 @@ func (r *runner) Run() error {
 	go tick(ctx, r.pipe)
 	r.stopExport = startExport(r.cfg, r.exp)
 
+	close(r.ready)
 	return r.sensor.Run(ctx, r.handle)
 }
 

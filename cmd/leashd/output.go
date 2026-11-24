@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -22,14 +23,14 @@ import (
 const tickEvery = 100 * time.Millisecond
 
 // newPipeline makes the way events go after the sensor: classified, folded,
-// then to stdout as JSON lines and, with -cloud, to the collector. The
-// exporter is nil without -cloud. lost is how many events the kernel lost.
-func newPipeline(cfg config, lost func() uint64) (*classify.Pipeline, *export.Exporter, error) {
+// then to out as JSON lines and, with --cloud, to the collector. The
+// exporter is nil without --cloud. lost is how many events the kernel lost.
+func newPipeline(cfg config, out io.Writer, lost func() uint64) (*classify.Pipeline, *export.Exporter, error) {
 	rules, err := classify.Load(cfg.profiles)
 	if err != nil {
 		return nil, nil, err
 	}
-	enc := json.NewEncoder(os.Stdout)
+	enc := json.NewEncoder(out)
 	stdout, err := classify.NewOutput(cfg.show, func(ev sensor.Event) {
 		if err := enc.Encode(ev); err != nil {
 			slog.Error("write event", "err", err)

@@ -29,7 +29,7 @@ const (
 // rules in the kernel stay as they are. With -protect leash's own rules go
 // in first, whatever the source.
 func startPolicy(ctx context.Context, cfg config, objs *loader.Objects, exp *export.Exporter) (*policyLoader, error) {
-	pol := &policyLoader{objs: objs, current: new(atomic.Pointer[policy.Policy])}
+	pol := &policyLoader{objs: objs, current: new(policyPointer)}
 	if cfg.protect {
 		objs.Protect = true
 		pol.own = ownRules(cfg.pin, cfg.policyFile, cfg.cloudKey)
@@ -169,12 +169,16 @@ func cloudSource(exp *export.Exporter, enforcer string, l *policyLoader) policyS
 // when nothing changed: it may have lost the earlier word.
 const statusEvery = time.Minute
 
+// policyPointer is the policy in the kernel, read by the sensor to name
+// the rules in events while the loader replaces it.
+type policyPointer = atomic.Pointer[policy.Policy]
+
 // policyLoader keeps the rules in the kernel as their source says.
 type policyLoader struct {
 	source  policySource
 	every   time.Duration // how often to ask the source
 	objs    *loader.Objects
-	current *atomic.Pointer[policy.Policy]
+	current *policyPointer
 
 	missing map[string]bool // paths not found at the last load
 	failed  bool            // the last load failed: say so once

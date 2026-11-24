@@ -28,7 +28,7 @@ func main() {
 		return // help, the version or unpin: done
 	}
 
-	r, err := newRunner(cfg)
+	r, err := newRunner(cfg, os.Stdout)
 	if err != nil {
 		fail(err)
 	}
