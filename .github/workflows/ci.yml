@@ -55,6 +55,11 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          # A cache of its own, with buf built in it: under the key of
+          # the test job, which finishes first, it would never be saved.
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
 
       # The compiler of the development VMs (deploy/lima/provision.sh):
       # another version may lay the same programs out differently.
