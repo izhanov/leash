@@ -24,9 +24,10 @@ func TestRuleStatuses(t *testing.T) {
 		{ID: 5, Name: "from the future", Unsupported: `needs "net"`},
 	}}
 	resolved := [][]string{{"/a", "/b"}, {"/a", "/gone"}, {"/gone", "/gone2"}, nil, nil}
+	unmatched := [][]string{nil, nil, nil, {"/none/*"}, nil}
 	missing := map[string]bool{"/gone": true, "/gone2": true}
 
-	got := ruleStatuses(p, resolved, missing, nil)
+	got := ruleStatuses(p, resolved, unmatched, missing, nil)
 	if got.Version != "v7" || len(got.Rules) != 5 {
 		t.Fatalf("got %+v", got)
 	}
@@ -34,7 +35,7 @@ func TestRuleStatuses(t *testing.T) {
 		{ID: 1, Name: "all there", State: policy.Applied},
 		{ID: 2, Name: "one missing", State: policy.Applied, Missing: []string{"/gone"}},
 		{ID: 3, Name: "none there", State: policy.Waiting, Missing: []string{"/gone", "/gone2"}},
-		{ID: 4, Name: "pattern matches nothing", State: policy.Waiting},
+		{ID: 4, Name: "pattern matches nothing", State: policy.Waiting, Missing: []string{"/none/*"}},
 		{ID: 5, Name: "from the future", State: policy.Unsupported, Detail: `needs "net"`},
 	}
 	for i, w := range want {
@@ -46,7 +47,7 @@ func TestRuleStatuses(t *testing.T) {
 
 	// The kernel refused the rules: none of them holds, but a rule that
 	// was not sent there is still only unsupported.
-	failed := ruleStatuses(p, resolved, nil, errors.New("map full"))
+	failed := ruleStatuses(p, resolved, unmatched, nil, errors.New("map full"))
 	if s := failed.Rules[0]; s.State != policy.Failed || s.Detail != "map full" {
 		t.Errorf("after a failure: %+v", s)
 	}

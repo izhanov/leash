@@ -85,19 +85,22 @@ type Policy struct {
 	Rules   []Rule `yaml:"rules"`
 }
 
-// Resolve gives the paths of the rule that may exist now: a pattern turns
-// into what it matches, possibly nothing; a plain path stays.
-func (r Rule) Resolve() []string {
-	var paths []string
+// Resolve gives the paths of the rule that may exist now: a plain path
+// stays, a pattern turns into what it matches. unmatched are the patterns
+// that match nothing: such a one covers nothing until something appears.
+func (r Rule) Resolve() (paths, unmatched []string) {
 	for _, p := range r.Paths {
 		if !strings.ContainsAny(p, "*?[") {
 			paths = append(paths, p)
 			continue
 		}
 		found, _ := filepath.Glob(p)
+		if len(found) == 0 {
+			unmatched = append(unmatched, p)
+		}
 		paths = append(paths, found...)
 	}
-	return paths
+	return paths, unmatched
 }
 
 func (r Rule) Read() bool    { return slices.Contains(r.Deny, "read") }

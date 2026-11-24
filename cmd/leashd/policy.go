@@ -221,11 +221,12 @@ func (l *policyLoader) load(ctx context.Context) error {
 func (l *policyLoader) apply(p *policy.Policy) error {
 	var rules []loader.Rule
 	resolved := make([][]string, len(p.Rules))
+	unmatched := make([][]string, len(p.Rules))
 	for i, r := range p.Rules {
 		if r.Unsupported != "" {
 			continue
 		}
-		resolved[i] = r.Resolve()
+		resolved[i], unmatched[i] = r.Resolve()
 		rules = append(rules, loader.Rule{ID: policy.ID(i), Paths: resolved[i], Read: r.Read(), Write: r.Write(), Enforce: r.Enforce()})
 	}
 	for _, o := range l.own {
@@ -237,7 +238,7 @@ func (l *policyLoader) apply(p *policy.Policy) error {
 		now[m] = true
 	}
 
-	status := ruleStatuses(p, resolved, now, err)
+	status := ruleStatuses(p, resolved, unmatched, now, err)
 	l.warnUnsupported(status)
 	if l.status == nil || !reflect.DeepEqual(l.status, status) {
 		l.status = status
@@ -250,14 +251,23 @@ func (l *policyLoader) apply(p *policy.Policy) error {
 			slog.Warn("policy: path does not exist, its rule waits for it", "path", m)
 		}
 	}
+	for i, patterns := range unmatched {
+		for _, m := range patterns {
+			if !l.missing[m] {
+				slog.Warn("policy: pattern matches nothing on the host, its rule waits for it", "pattern", m, "rule", p.Rules[i].Name)
+			}
+			now[m] = true
+		}
+	}
 	l.missing = now
 	return nil
 }
 
 // ruleStatuses says what became of each rule of p: resolved are the paths
-// its rules had on the host, missing the ones of them that do not exist,
-// err what writing them to the kernel returned.
-func ruleStatuses(p *policy.Policy, resolved [][]string, missing map[string]bool, err error) *policy.Status {
+// its rules had on the host and unmatched their patterns that matched
+// nothing, missing the paths that do not exist, err what writing them to
+// the kernel returned.
+func ruleStatuses(p *policy.Policy, resolved, unmatched [][]string, missing map[string]bool, err error) *policy.Status {
 	status := &policy.Status{Version: p.Version}
 	for i, r := range p.Rules {
 		st := policy.RuleStatus{ID: r.ID, Name: r.Name, State: policy.Applied}
@@ -267,13 +277,17 @@ func ruleStatuses(p *policy.Policy, resolved [][]string, missing map[string]bool
 		case err != nil:
 			st.State, st.Detail = policy.Failed, err.Error()
 		default:
+			covered := 0
 			for _, path := range resolved[i] {
 				if missing[path] {
 					st.Missing = append(st.Missing, path)
+				} else {
+					covered++
 				}
 			}
-			// A pattern that matches nothing leaves no path to miss.
-			if len(st.Missing) == len(resolved[i]) {
+			// A pattern that matches nothing is missing as it is written.
+			st.Missing = append(st.Missing, unmatched[i]...)
+			if covered == 0 {
 				st.State = policy.Waiting
 			}
 		}

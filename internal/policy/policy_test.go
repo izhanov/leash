@@ -70,7 +70,11 @@ func TestResolve(t *testing.T) {
 	}
 	r := Rule{Paths: []string{"/not/there", filepath.Join(dir, "*"), filepath.Join(dir, "none-*")}}
 	want := []string{"/not/there", filepath.Join(dir, "1000"), filepath.Join(dir, "1001")}
-	if got := r.Resolve(); !slices.Equal(got, want) {
+	got, unmatched := r.Resolve()
+	if !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
+	}
+	if !slices.Equal(unmatched, []string{filepath.Join(dir, "none-*")}) {
+		t.Errorf("unmatched: %v", unmatched)
 	}
 }
