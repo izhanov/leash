@@ -39,3 +39,38 @@ jobs:
       # As root: the tests that load BPF programs skip themselves otherwise.
       - name: Test
         run: go test -exec sudo -count=1 ./...
+
+  generated:
+    # The compiled BPF objects are committed, and the tests run those: a
+    # change in bpf/*.c that was not followed by "make gen-bpf" would go
+    # untested. Compile them again and compare.
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      # The compiler of the development VMs (deploy/lima/provision.sh):
+      # another version may lay the same programs out differently.
+      - name: Install clang
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang llvm
+          clang --version | head -1
+
+      - name: Compile the BPF programs
+        run: make gen-bpf
+
+      - name: Compare with what is committed
+        run: |
+          git status --short
+          test -z "$(git status --porcelain)" || {
+            echo "::error::The BPF objects in internal/loader are not what bpf/*.c compiles to: run 'make vm-gen-bpf' and commit the result"
+            git diff --stat
+            exit 1
+          }
