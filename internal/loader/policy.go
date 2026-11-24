@@ -47,6 +47,18 @@ type Rule struct {
 // limits apply as in SetScope: the kernel walks up one filesystem, and
 // stat(2) must report the superblock's device.
 func (o *Objects) SetPolicy(rules []Rule) (missing []string, err error) {
+	return o.setPolicy(rules, false)
+}
+
+// AddPolicy writes rules next to the ones in the kernel, which an earlier
+// leashd left there, and turns Protect on if set: what must hold from the
+// first moment, before the rules are known. The next SetPolicy drops what
+// it does not name.
+func (o *Objects) AddPolicy(rules []Rule) (missing []string, err error) {
+	return o.setPolicy(rules, true)
+}
+
+func (o *Objects) setPolicy(rules []Rule, keep bool) (missing []string, err error) {
 	want := map[DirKey]filePolicyRule{}
 	byPath := map[string]filePolicyRule{}
 	if o.held == nil {
@@ -137,11 +149,16 @@ func (o *Objects) SetPolicy(rules []Rule) (missing []string, err error) {
 	if o.Enforcer == EnforcerLSM {
 		conf.Enforcer = enforcerLSM
 	}
-	if len(want) > 0 {
+	// With keep there may be rules in the map that are not in want: the
+	// walk for nothing costs less than a rule left off.
+	if len(want) > 0 || keep {
 		conf.Active = 1
 	}
 	if err := o.file.PolicyConf.Put(uint32(0), conf); err != nil {
 		return nil, fmt.Errorf("policy: %w", err)
+	}
+	if keep {
+		return missing, nil
 	}
 
 	var (

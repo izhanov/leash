@@ -103,6 +103,27 @@ func TestSetPolicy(t *testing.T) {
 		t.Error("a removed directory kept its rule")
 	}
 
+	// Added at start, before the rules are known: what an earlier leashd
+	// left stays, and protection is on.
+	guarded := filepath.Join(root, "guarded")
+	if err := os.Mkdir(guarded, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	o.Protect = true
+	if _, err := o.AddPolicy([]Rule{{ID: 9, Paths: []string{guarded}, Read: true, Write: true, Enforce: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rule(key(secrets)); !ok {
+		t.Error("adding a rule dropped the ones in the kernel")
+	}
+	if v, ok := rule(key(guarded)); !ok || v.Id != 9 {
+		t.Errorf("the added rule: %+v, %v", v, ok)
+	}
+	if err := o.file.PolicyConf.Lookup(uint32(0), &conf); err != nil || conf.Protect != 1 || conf.Active != 1 || conf.Self != uint32(os.Getpid()) {
+		t.Errorf("conf after adding: %+v, %v", conf, err)
+	}
+	o.Protect = false
+
 	// No rule names the path any more.
 	current := key(secrets)
 	if _, err := o.SetPolicy(nil); err != nil {

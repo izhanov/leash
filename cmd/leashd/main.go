@@ -175,6 +175,11 @@ func run() error {
 		if objs.Enforcer != loader.EnforcerLSM {
 			slog.Warn("no BPF LSM: a session that reaches for leash itself is killed after the fact, and its use of bpf(2), signals to leashd and raw disks are not stopped")
 		}
+		// Now, not when the rules come: the collector may be down, or
+		// there may be no source of rules at all.
+		if err := pol.guard(); err != nil {
+			return err
+		}
 	}
 	switch {
 	case *policyFile != "":
@@ -192,6 +197,10 @@ func run() error {
 		if err := pol.load(ctx); err != nil {
 			slog.Warn("policy not loaded yet, the rules in the kernel stay", "err", err)
 		}
+		go pol.run(ctx)
+	case *protect:
+		// No rules to ask for: run only keeps the guard on its paths.
+		pol.source, pol.every = func(context.Context) (*policy.Policy, error) { return nil, nil }, time.Hour
 		go pol.run(ctx)
 	}
 
@@ -422,6 +431,19 @@ type policyLoader struct {
 	status *policy.Status
 }
 
+// guard puts leash's own rules into the kernel next to whatever rules are
+// there, and turns the protection of leash itself on.
+func (l *policyLoader) guard() error {
+	rules := make([]loader.Rule, len(l.own))
+	for i, o := range l.own {
+		rules[i] = o.resolve()
+	}
+	if _, err := l.objs.AddPolicy(rules); err != nil {
+		return fmt.Errorf("protect leash itself: %w", err)
+	}
+	return nil
+}
+
 // load takes the rules from the source and, if they changed, writes them
 // to the kernel.
 func (l *policyLoader) load(ctx context.Context) error {
@@ -526,6 +548,12 @@ func (l *policyLoader) run(ctx context.Context) {
 			if p := l.current.Load(); p != nil {
 				if err := l.apply(p); err != nil {
 					slog.Error("policy: resolve paths", "err", err)
+				}
+			} else if len(l.own) > 0 {
+				// No rules yet, or ever: leash's own still follow
+				// their paths.
+				if err := l.guard(); err != nil {
+					slog.Error("policy", "err", err)
 				}
 			}
 		}
