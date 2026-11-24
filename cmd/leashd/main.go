@@ -7,7 +7,7 @@
 // The files of the command follow the way of an event: hooks.go loads the
 // hooks and says what they report, agents.go finds the agents, policy.go
 // keeps the rules on them, output.go takes the events to stdout and the
-// collector. config.go has the flags.
+// collector. config.go has the command line.
 package main
 
 import (
@@ -25,21 +25,25 @@ import (
 var version = "dev"
 
 func main() {
-	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "leashd:", err)
-		os.Exit(1)
+	cfg, daemon, err := parseArgs(os.Args)
+	if err != nil {
+		fail(err)
+	}
+	if !daemon {
+		return // help, the version or unpin: done
+	}
+	if err := run(cfg); err != nil {
+		fail(err)
 	}
 }
 
-func run() error {
-	cfg, err := parseConfig()
-	if err != nil {
-		return err
-	}
-	if cfg.unpin {
-		return unpin(cfg.pin)
-	}
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, "leashd:", err)
+	os.Exit(1)
+}
 
+// run is the daemon: it returns when it is told to stop or cannot go on.
+func run(cfg config) error {
 	endpoints, err := detect.ParseEndpoints(cfg.llm)
 	if err != nil {
 		return err

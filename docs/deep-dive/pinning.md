@@ -19,7 +19,7 @@ maps в bpffs. Код: `internal/loader/pin.go`, `internal/loader/loader.go`, п
 | `TestPin` (`go test -exec sudo ./internal/loader`) | ✓ | ✓ |
 | `kill -9` leashd: хуки на месте, в `tracked` 2 процесса | ✓ | ✓ |
 | Перезапуск: та же сессия, события из ringbuf за время простоя | ✓ | ✓ |
-| `leashd -unpin`: хуков нет, каталога нет | ✓ | ✓ |
+| `leashd unpin`: хуков нет, каталога нет | ✓ | ✓ |
 
 ## 0. Кто держит BPF-объект
 
@@ -155,8 +155,8 @@ perf_event links такого нет, поэтому замена идёт че�
 числе при `kill -9`.
 
 ```
-leashd: pin /sys/fs/bpf/leash: another leashd uses it; to run one more, pass -pin ""
-leashd: pin /sys/fs/bpf/leash: another leashd uses it; stop it first      (-unpin)
+leashd: pin /sys/fs/bpf/leash: another leashd uses it; to run one more, pass --pin ""
+leashd: pin /sys/fs/bpf/leash: another leashd uses it; stop it first      (leashd unpin)
 ```
 
 Для отладки рядом со службой: `-pin ""`. Такой экземпляр создаёт свои maps
@@ -188,14 +188,14 @@ leashd, этих событий не дали. `Classifier.Seed` проигры�
 
 ```
 systemctl stop leashd
-leashd -unpin            # удаляет /sys/fs/bpf/leash, хуки отцепляются
+leashd unpin             # удаляет /sys/fs/bpf/leash, хуки отцепляются
 ```
 
-`-unpin` при работающем leashd отказывается (flock занят). Если удалить pins
+`leashd unpin` при работающем leashd отказывается (flock занят). Если удалить pins
 вручную при живом leashd, хуки останутся, пока он работает, и снимутся на его
 выходе: их держат его FD.
 
-- systemd unit: `Restart=always`, uninstall вызывает `-unpin`.
+- systemd unit: `Restart=always`, uninstall вызывает `leashd unpin`.
 - Kubernetes: DaemonSet монтирует `/sys/fs/bpf` хоста как hostPath, иначе pins
   умрут вместе с контейнером.
 
