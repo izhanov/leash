@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [ main ]
+
+jobs:
+  test:
+    # The runner is a VM with its own kernel and root: enough to load the
+    # BPF programs and run the tests against them. It is x86-64, which the
+    # arm64 development VMs do not cover.
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Build
+        run: make build
+
+      - name: The kernel the tests run against
+        run: |
+          uname -r
+          echo "lsm: $(cat /sys/kernel/security/lsm)"
+          ls /sys/kernel/btf/vmlinux
+
+      # As root: the tests that load BPF programs skip themselves otherwise.
+      - name: Test
+        run: go test -exec sudo -count=1 ./...
