@@ -1,0 +1,4 @@
+# The contract between leashd and a collector: api/v1/ingest.proto.
+version: v2
+modules:
+  - path: api/v1

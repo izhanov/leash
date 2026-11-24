@@ -1,0 +1,11 @@
+# make gen-proto. buf and both plugins are Go tools at pinned versions
+# (tools/go.mod and go.mod), so no protoc has to be installed and the
+# result is the same on every machine.
+version: v2
+plugins:
+  - local: ["go", "tool", "protoc-gen-go"]
+    out: api/v1
+    opt: paths=source_relative
+  - local: ["go", "tool", "protoc-gen-go-grpc"]
+    out: api/v1
+    opt: paths=source_relative

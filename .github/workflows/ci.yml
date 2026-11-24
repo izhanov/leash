@@ -41,9 +41,10 @@ jobs:
         run: go test -exec sudo -count=1 ./...
 
   generated:
-    # The compiled BPF objects are committed, and the tests run those: a
-    # change in bpf/*.c that was not followed by "make gen-bpf" would go
-    # untested. Compile them again and compare.
+    # The compiled BPF objects and the protobuf code are committed, and the
+    # tests run those: a change in bpf/*.c or api/v1/ingest.proto that was
+    # not followed by "make generate" would go untested. Make them again
+    # and compare.
     runs-on: ubuntu-24.04
 
     steps:
@@ -66,11 +67,14 @@ jobs:
       - name: Compile the BPF programs
         run: make gen-bpf
 
+      - name: Generate the protobuf code
+        run: make gen-proto
+
       - name: Compare with what is committed
         run: |
           git status --short
           test -z "$(git status --porcelain)" || {
-            echo "::error::The BPF objects in internal/loader are not what bpf/*.c compiles to: run 'make vm-gen-bpf' and commit the result"
+            echo "::error::Generated files are not what their sources make: run 'make vm-generate' and commit the result"
             git diff --stat
             exit 1
           }
