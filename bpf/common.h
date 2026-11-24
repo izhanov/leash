@@ -26,6 +26,55 @@ enum file_op {
 	FILE_CHMOD = 6,
 	FILE_LINK = 7,
 	FILE_SYMLINK = 8,
+	/* Reported only when a rule has a say: a created file otherwise shows
+	 * as an open with O_CREAT, and truncate(2) is not reported. */
+	FILE_CREATE = 9,
+	FILE_TRUNCATE = 10,
+	/* Connecting or sending to a unix socket with a path: to a rule it is a
+	 * write to the socket file. Reported only when a rule has a say. */
+	FILE_SOCKET = 11,
+};
+
+/* Either access: taking a file out from under its rule by a new name. */
+#define LEASH_ACCESS_ANY (LEASH_ACCESS_READ | LEASH_ACCESS_WRITE)
+
+/* What a rule did about a file action. */
+enum verdict {
+	VERDICT_NONE = 0,
+	VERDICT_AUDIT = 1,  /* a rule denies it, but nothing enforces: let through */
+	VERDICT_DENIED = 2, /* failed with EPERM */
+	VERDICT_KILLED = 3, /* the process got SIGKILL; the action still happened */
+};
+
+enum enforcer {
+	ENFORCER_NONE = 0, /* audit only */
+	ENFORCER_LSM = 1,  /* BPF LSM: EPERM */
+	ENFORCER_KILL = 2, /* SIGKILL */
+};
+
+#define LEASH_ACCESS_READ  1
+#define LEASH_ACCESS_WRITE 2
+
+/* A directory or a file by inode. dev is the kernel dev_t, as in file_event. */
+struct dir_key {
+	__u64 ino;
+	__u32 dev;
+	__u32 pad;
+};
+
+/* Value of the policy_dirs map. */
+struct policy_rule {
+	__u32 id;      /* leashd's id of the rule, in events */
+	__u8 deny;     /* LEASH_ACCESS_* bits */
+	__u8 enforce;  /* 0: audit only */
+	__u8 pad[2];
+};
+
+struct policy_opts {
+	__u32 active;   /* policy_dirs is not empty: saves the walk if it is */
+	__u32 enforcer; /* enum enforcer */
+	__u32 self;     /* leashd's tgid */
+	__u32 protect;  /* sessions may not touch leash itself: see lsm.bpf.c */
 };
 
 struct event_header {
@@ -79,6 +128,9 @@ struct file_event {
 			    * failed open: the directory path is relative to */
 	__u8 path_truncated;
 	__u8 target_truncated;
+	__u8 verdict;      /* enum verdict */
+	__u8 access;       /* LEASH_ACCESS_* bits the rule denied */
+	__u32 rule_id;     /* the rule behind the verdict; 0 if none */
 };
 
 /* connect(2) to an IPv4 or IPv6 address by a tracked process, by any process

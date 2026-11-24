@@ -25,6 +25,9 @@ type Sensor struct {
 	rd   *ringbuf.Reader
 	// endpoint names an LLM endpoint by its id in the BPF map value.
 	endpoint func(id uint32) string
+	// rule gives the name of a policy rule and its id at the collector by
+	// its id in the kernel.
+	rule func(id uint32) (string, uint64)
 
 	// bootOffset converts CLOCK_BOOTTIME stamps from BPF to wall clock.
 	// Taken once at start, so a later NTP step skews it.
@@ -41,8 +44,9 @@ type Stats struct {
 }
 
 // New reads events from objs. endpoint names an LLM endpoint by its id in
-// the LLMEndpoints map.
-func New(objs *loader.Objects, endpoint func(id uint32) string) (*Sensor, error) {
+// the LLMEndpoints map; rule gives the name of a policy rule and its id at
+// the collector by the id given to SetPolicy.
+func New(objs *loader.Objects, endpoint func(id uint32) string, rule func(id uint32) (string, uint64)) (*Sensor, error) {
 	var ts unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts); err != nil {
 		return nil, fmt.Errorf("read boot clock: %w", err)
@@ -53,7 +57,7 @@ func New(objs *loader.Objects, endpoint func(id uint32) string) (*Sensor, error)
 	if err != nil {
 		return nil, fmt.Errorf("open ring buffer: %w", err)
 	}
-	return &Sensor{objs: objs, rd: rd, endpoint: endpoint, bootOffset: offset}, nil
+	return &Sensor{objs: objs, rd: rd, endpoint: endpoint, rule: rule, bootOffset: offset}, nil
 }
 
 // Run calls emit for every event until ctx is done. emit runs on the
@@ -156,7 +160,7 @@ func (s *Sensor) decode(raw []byte) (Event, error) {
 			return Event{}, fmt.Errorf("decode %T: %d bytes of paths, path_len %d + target_len %d",
 				e, len(paths), e.PathLen, e.TargetLen)
 		}
-		f, err := fileOp(&e, paths)
+		f, err := s.fileOp(&e, paths)
 		if err != nil {
 			return Event{}, err
 		}

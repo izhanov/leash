@@ -3,5 +3,6 @@
 package loader
 
 //go:generate go tool bpf2go -tags linux -target amd64,arm64 -type event_header -type exec_event -type fork_event -type exit_event process ../../bpf/process.bpf.c -- -O2 -g -Wall -Werror -fms-extensions -Wno-microsoft-anon-tag -I../../bpf/headers -I../../bpf
-//go:generate go tool bpf2go -tags linux -target amd64,arm64 -type file_event -type dir_key -type scope_settings file ../../bpf/file.bpf.c -- -O2 -g -Wall -Werror -fms-extensions -Wno-microsoft-anon-tag -I../../bpf/headers -I../../bpf
+//go:generate go tool bpf2go -tags linux -target amd64,arm64 -type file_event -type dir_key -type scope_settings -type policy_rule -type policy_opts file ../../bpf/file.bpf.c -- -O2 -g -Wall -Werror -fms-extensions -Wno-microsoft-anon-tag -I../../bpf/headers -I../../bpf
 //go:generate go tool bpf2go -tags linux -target amd64,arm64 -type connect_event -type endpoint_key net ../../bpf/net.bpf.c -- -O2 -g -Wall -Werror -fms-extensions -Wno-microsoft-anon-tag -I../../bpf/headers -I../../bpf
+//go:generate go tool bpf2go -tags linux -target amd64,arm64 lsm ../../bpf/lsm.bpf.c -- -O2 -g -Wall -Werror -fms-extensions -Wno-microsoft-anon-tag -I../../bpf/headers -I../../bpf

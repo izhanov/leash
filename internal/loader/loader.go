@@ -3,12 +3,16 @@
 package loader
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
+	"time"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
+	"golang.org/x/sys/unix"
 )
 
 // Event layouts shared with bpf/common.h.
@@ -36,14 +40,34 @@ const (
 
 // File operations from enum file_op in bpf/common.h.
 const (
-	FileOpen    = 1
-	FileRename  = 2
-	FileUnlink  = 3
-	FileMkdir   = 4
-	FileRmdir   = 5
-	FileChmod   = 6
-	FileLink    = 7
-	FileSymlink = 8
+	FileOpen     = 1
+	FileRename   = 2
+	FileUnlink   = 3
+	FileMkdir    = 4
+	FileRmdir    = 5
+	FileChmod    = 6
+	FileLink     = 7
+	FileSymlink  = 8
+	FileCreate   = 9
+	FileTruncate = 10
+	FileSocket   = 11
+)
+
+// Verdicts from enum verdict in bpf/common.h.
+const (
+	VerdictNone   = 0
+	VerdictAudit  = 1
+	VerdictDenied = 2
+	VerdictKilled = 3
+)
+
+// Enforcers: how a rule in enforce mode stops an action (D21).
+const (
+	// EnforcerLSM fails the action with EPERM, through BPF LSM.
+	EnforcerLSM = "lsm"
+	// EnforcerKill sends the process SIGKILL; the action itself still
+	// happens. Used where the kernel has no BPF LSM.
+	EnforcerKill = "kill"
 )
 
 // Objects are the loaded and attached BPF programs and their maps.
@@ -51,8 +75,21 @@ type Objects struct {
 	process processObjects
 	file    fileObjects
 	net     netObjects
+	lsm     *lsmObjects // nil without BPF LSM
 	links   []link.Link
 	pins    *pins // nil when nothing is pinned
+	// held are the files and directories under rules: see SetPolicy.
+	held map[DirKey]*heldPath
+	// linked are files under rules with more than one name, by the rule
+	// path they were found under, and when they were last looked for.
+	linked     map[DirKey]string
+	linkedScan time.Time
+	linkedFor  string // the rule paths of that look
+
+	// Protect keeps the processes of sessions from leash itself: its BPF
+	// objects, pins, key, binary and process. Takes effect at SetPolicy,
+	// and in full only with EnforcerLSM.
+	Protect bool
 
 	// Events is the ring buffer all programs write to.
 	Events *ebpf.Map
@@ -61,6 +98,8 @@ type Objects struct {
 	// LLMEndpoints holds LLM API addresses: EndpointKey to an endpoint id
 	// from leashd's registry.
 	LLMEndpoints *ebpf.Map
+	// Enforcer is EnforcerLSM or EnforcerKill.
+	Enforcer string
 	// Restored means the hooks of an earlier leashd were pinned and are
 	// now replaced, and the maps with them carry over their state.
 	Restored bool
@@ -139,6 +178,15 @@ func Load(pin string) (*Objects, error) {
 	}
 	o.LLMEndpoints = o.net.LlmEndpoints
 
+	o.Enforcer = EnforcerKill
+	if lsmActive() {
+		if err := o.loadLSM(opts); err != nil {
+			slog.Warn("BPF LSM is on but its programs did not load, enforcing by SIGKILL", "err", err)
+		} else {
+			o.Enforcer = EnforcerLSM
+		}
+	}
+
 	var names []string
 	for _, h := range o.hooks() {
 		l, err := h.attach()
@@ -188,6 +236,10 @@ func (o *Objects) hooks() []hook {
 		prog   *ebpf.Program
 	}{
 		{"security_file_open", o.file.HandleFileOpen},
+		{"security_path_mknod", o.file.HandleMknod},
+		{"security_path_truncate", o.file.HandleTruncate},
+		{"security_unix_stream_connect", o.file.HandleUnixConnect},
+		{"security_unix_may_send", o.file.HandleUnixSend},
 		{"security_path_rename", o.file.HandleRename},
 		{"security_path_unlink", o.file.HandleUnlink},
 		{"security_path_mkdir", o.file.HandleMkdir},
@@ -220,7 +272,82 @@ func (o *Objects) hooks() []hook {
 			return link.Tracepoint("syscalls", t.name, t.prog, nil)
 		}})
 	}
+	// The enforcer, after the kprobes that report: until these attach,
+	// nothing is denied.
+	if o.lsm != nil {
+		for _, l := range []struct {
+			name string
+			prog *ebpf.Program
+		}{
+			{"lsm_file_open", o.lsm.LsmFileOpen},
+			{"lsm_path_mknod", o.lsm.LsmPathMknod},
+			{"lsm_path_truncate", o.lsm.LsmPathTruncate},
+			{"lsm_path_unlink", o.lsm.LsmPathUnlink},
+			{"lsm_path_mkdir", o.lsm.LsmPathMkdir},
+			{"lsm_path_rmdir", o.lsm.LsmPathRmdir},
+			{"lsm_path_chmod", o.lsm.LsmPathChmod},
+			{"lsm_path_symlink", o.lsm.LsmPathSymlink},
+			{"lsm_path_rename", o.lsm.LsmPathRename},
+			{"lsm_path_link", o.lsm.LsmPathLink},
+			{"lsm_unix_stream_connect", o.lsm.LsmUnixStreamConnect},
+			{"lsm_unix_may_send", o.lsm.LsmUnixMaySend},
+			{"lsm_bpf", o.lsm.LsmBpf},
+			{"lsm_task_kill", o.lsm.LsmTaskKill},
+			{"lsm_ptrace_access_check", o.lsm.LsmPtraceAccessCheck},
+			{"lsm_sb_umount", o.lsm.LsmSbUmount},
+			{"lsm_kernel_read_file", o.lsm.LsmKernelReadFile},
+			{"lsm_kernel_load_data", o.lsm.LsmKernelLoadData},
+		} {
+			hooks = append(hooks, hook{name: l.name, attach: func() (link.Link, error) {
+				return link.AttachLSM(link.LSMOptions{Program: l.prog})
+			}})
+		}
+	}
 	return hooks
+}
+
+// lsmActive reports whether BPF LSM is among the kernel's active security
+// modules: it is built into most kernels but off unless "bpf" is in the lsm=
+// boot parameter or CONFIG_LSM.
+func lsmActive() bool {
+	list, err := os.ReadFile("/sys/kernel/security/lsm")
+	if err != nil {
+		return false
+	}
+	for _, m := range bytes.Split(bytes.TrimSpace(list), []byte(",")) {
+		if string(m) == "bpf" {
+			return true
+		}
+	}
+	return false
+}
+
+// loadLSM loads the enforcer programs, which share the sessions and the
+// rules with the file object.
+func (o *Objects) loadLSM(opts *ebpf.CollectionOptions) error {
+	spec, err := loadLsm()
+	if err != nil {
+		return err
+	}
+	shared := &ebpf.CollectionOptions{Maps: opts.Maps, MapReplacements: map[string]*ebpf.Map{
+		"events":      o.process.Events,
+		"drops":       o.process.Drops,
+		"tracked":     o.process.Tracked,
+		"policy_dirs": o.file.PolicyDirs,
+		"policy_conf": o.file.PolicyConf,
+	}}
+	// Maps of leash.h this object does not use must not make new pins.
+	for name := range spec.Maps {
+		if _, ok := shared.MapReplacements[name]; !ok {
+			return fmt.Errorf("lsm object has a map of its own: %s", name)
+		}
+	}
+	var objs lsmObjects
+	if err := spec.LoadAndAssign(&objs, shared); err != nil {
+		return loadError("lsm", err)
+	}
+	o.lsm = &objs
+	return nil
 }
 
 func loadError(name string, err error) error {
@@ -235,8 +362,14 @@ func loadError(name string, err error) error {
 // freed; pinned ones stay in the kernel.
 func (o *Objects) Close() error {
 	var errs []error
+	for _, h := range o.held {
+		unix.Close(h.fd)
+	}
 	for _, l := range o.links {
 		errs = append(errs, l.Close())
+	}
+	if o.lsm != nil {
+		errs = append(errs, o.lsm.Close())
 	}
 	errs = append(errs, o.net.Close(), o.file.Close(), o.process.Close())
 	if o.pins != nil {

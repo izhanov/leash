@@ -57,7 +57,9 @@ type fileFileEvent struct {
 	TargetLen       uint16
 	PathTruncated   uint8
 	TargetTruncated uint8
-	_               [6]byte
+	Verdict         uint8
+	Access          uint8
+	RuleId          uint32
 }
 
 type fileOpenArgs struct {
@@ -73,6 +75,22 @@ type fileOpenKey struct {
 	Ino       uint64
 	Tgid      uint32
 	Dev       uint32
+}
+
+type filePolicyOpts struct {
+	_        structs.HostLayout
+	Active   uint32
+	Enforcer uint32
+	Self     uint32
+	Protect  uint32
+}
+
+type filePolicyRule struct {
+	_       structs.HostLayout
+	Id      uint32
+	Deny    uint8
+	Enforce uint8
+	Pad     [2]uint8
 }
 
 type fileScopeSettings struct {
@@ -91,6 +109,8 @@ const (
 	fileMapFileBufs            = "file_bufs"
 	fileMapOpenArgs            = "open_args"
 	fileMapOpensSeen           = "opens_seen"
+	fileMapPolicyConf          = "policy_conf"
+	fileMapPolicyDirs          = "policy_dirs"
 	fileMapScope               = "scope"
 	fileMapTracked             = "tracked"
 	fileMapWatchedDirs         = "watched_dirs"
@@ -100,6 +120,7 @@ const (
 	fileProgHandleFileOpen     = "handle_file_open"
 	fileProgHandleLink         = "handle_link"
 	fileProgHandleMkdir        = "handle_mkdir"
+	fileProgHandleMknod        = "handle_mknod"
 	fileProgHandleOpenEnter    = "handle_open_enter"
 	fileProgHandleOpenExit     = "handle_open_exit"
 	fileProgHandleOpenat2Enter = "handle_openat2_enter"
@@ -109,6 +130,9 @@ const (
 	fileProgHandleRename       = "handle_rename"
 	fileProgHandleRmdir        = "handle_rmdir"
 	fileProgHandleSymlink      = "handle_symlink"
+	fileProgHandleTruncate     = "handle_truncate"
+	fileProgHandleUnixConnect  = "handle_unix_connect"
+	fileProgHandleUnixSend     = "handle_unix_send"
 	fileProgHandleUnlink       = "handle_unlink"
 	fileVarUnusedFile          = "unused_file"
 )
@@ -161,6 +185,7 @@ type fileProgramSpecs struct {
 	HandleFileOpen     *ebpf.ProgramSpec `ebpf:"handle_file_open"`
 	HandleLink         *ebpf.ProgramSpec `ebpf:"handle_link"`
 	HandleMkdir        *ebpf.ProgramSpec `ebpf:"handle_mkdir"`
+	HandleMknod        *ebpf.ProgramSpec `ebpf:"handle_mknod"`
 	HandleOpenEnter    *ebpf.ProgramSpec `ebpf:"handle_open_enter"`
 	HandleOpenExit     *ebpf.ProgramSpec `ebpf:"handle_open_exit"`
 	HandleOpenat2Enter *ebpf.ProgramSpec `ebpf:"handle_openat2_enter"`
@@ -170,6 +195,9 @@ type fileProgramSpecs struct {
 	HandleRename       *ebpf.ProgramSpec `ebpf:"handle_rename"`
 	HandleRmdir        *ebpf.ProgramSpec `ebpf:"handle_rmdir"`
 	HandleSymlink      *ebpf.ProgramSpec `ebpf:"handle_symlink"`
+	HandleTruncate     *ebpf.ProgramSpec `ebpf:"handle_truncate"`
+	HandleUnixConnect  *ebpf.ProgramSpec `ebpf:"handle_unix_connect"`
+	HandleUnixSend     *ebpf.ProgramSpec `ebpf:"handle_unix_send"`
 	HandleUnlink       *ebpf.ProgramSpec `ebpf:"handle_unlink"`
 }
 
@@ -182,6 +210,8 @@ type fileMapSpecs struct {
 	FileBufs    *ebpf.MapSpec `ebpf:"file_bufs"`
 	OpenArgs    *ebpf.MapSpec `ebpf:"open_args"`
 	OpensSeen   *ebpf.MapSpec `ebpf:"opens_seen"`
+	PolicyConf  *ebpf.MapSpec `ebpf:"policy_conf"`
+	PolicyDirs  *ebpf.MapSpec `ebpf:"policy_dirs"`
 	Scope       *ebpf.MapSpec `ebpf:"scope"`
 	Tracked     *ebpf.MapSpec `ebpf:"tracked"`
 	WatchedDirs *ebpf.MapSpec `ebpf:"watched_dirs"`
@@ -219,6 +249,8 @@ type fileMaps struct {
 	FileBufs    *ebpf.Map `ebpf:"file_bufs"`
 	OpenArgs    *ebpf.Map `ebpf:"open_args"`
 	OpensSeen   *ebpf.Map `ebpf:"opens_seen"`
+	PolicyConf  *ebpf.Map `ebpf:"policy_conf"`
+	PolicyDirs  *ebpf.Map `ebpf:"policy_dirs"`
 	Scope       *ebpf.Map `ebpf:"scope"`
 	Tracked     *ebpf.Map `ebpf:"tracked"`
 	WatchedDirs *ebpf.Map `ebpf:"watched_dirs"`
@@ -231,6 +263,8 @@ func (m *fileMaps) Close() error {
 		m.FileBufs,
 		m.OpenArgs,
 		m.OpensSeen,
+		m.PolicyConf,
+		m.PolicyDirs,
 		m.Scope,
 		m.Tracked,
 		m.WatchedDirs,
@@ -254,6 +288,7 @@ type filePrograms struct {
 	HandleFileOpen     *ebpf.Program `ebpf:"handle_file_open"`
 	HandleLink         *ebpf.Program `ebpf:"handle_link"`
 	HandleMkdir        *ebpf.Program `ebpf:"handle_mkdir"`
+	HandleMknod        *ebpf.Program `ebpf:"handle_mknod"`
 	HandleOpenEnter    *ebpf.Program `ebpf:"handle_open_enter"`
 	HandleOpenExit     *ebpf.Program `ebpf:"handle_open_exit"`
 	HandleOpenat2Enter *ebpf.Program `ebpf:"handle_openat2_enter"`
@@ -263,6 +298,9 @@ type filePrograms struct {
 	HandleRename       *ebpf.Program `ebpf:"handle_rename"`
 	HandleRmdir        *ebpf.Program `ebpf:"handle_rmdir"`
 	HandleSymlink      *ebpf.Program `ebpf:"handle_symlink"`
+	HandleTruncate     *ebpf.Program `ebpf:"handle_truncate"`
+	HandleUnixConnect  *ebpf.Program `ebpf:"handle_unix_connect"`
+	HandleUnixSend     *ebpf.Program `ebpf:"handle_unix_send"`
 	HandleUnlink       *ebpf.Program `ebpf:"handle_unlink"`
 }
 
@@ -274,6 +312,7 @@ func (p *filePrograms) Close() error {
 		p.HandleFileOpen,
 		p.HandleLink,
 		p.HandleMkdir,
+		p.HandleMknod,
 		p.HandleOpenEnter,
 		p.HandleOpenExit,
 		p.HandleOpenat2Enter,
@@ -283,6 +322,9 @@ func (p *filePrograms) Close() error {
 		p.HandleRename,
 		p.HandleRmdir,
 		p.HandleSymlink,
+		p.HandleTruncate,
+		p.HandleUnixConnect,
+		p.HandleUnixSend,
 		p.HandleUnlink,
 	)
 }

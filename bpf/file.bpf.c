@@ -7,6 +7,7 @@
 #include "leash.h"
 #include "path.h"
 #include "scope.h"
+#include "policy.h"
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
@@ -45,7 +46,6 @@ struct {
 
 const struct file_event *unused_file __attribute__((unused));
 
-#define LEASH_O_ACCMODE 3
 #define LEASH_PATH_MASK (LEASH_PATH_MAX - 1)
 
 static __always_inline __u64 current_session(void)
@@ -55,12 +55,7 @@ static __always_inline __u64 current_session(void)
 
 /* Directories whose files are reported whoever touches them: what an agent
  * did before it was found, and what people do next to it. Written by leashd
- * from -watch. dev is the kernel dev_t, as in file_event. */
-struct dir_key {
-	__u64 ino;
-	__u32 dev;
-	__u32 pad;
-};
+ * from -watch. */
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -137,7 +132,78 @@ static __always_inline struct file_buf *file_begin(__u64 session, __u32 op,
 	b->e.target_len = 0;
 	b->e.path_truncated = 0;
 	b->e.target_truncated = 0;
+	b->e.verdict = VERDICT_NONE;
+	b->e.access = 0;
+	b->e.rule_id = 0;
 	return b;
+}
+
+/* Arguments of an open(2) in progress, by thread: see open_exit. */
+struct open_args {
+	__u64 filename; /* user pointer */
+	__s32 dfd;
+	__u32 flags;
+};
+
+/* LRU: a thread killed inside open(2) never reaches the exit. */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 16384);
+	__type(key, __u32); /* tid */
+	__type(value, struct open_args);
+} open_args SEC(".maps");
+
+#define SIGKILL 9
+
+/* Records in b that rule r denies the action, and acts on it where BPF LSM
+ * does not: that enforcer is lsm.bpf.c, on the same hook right after this
+ * program. SIGKILL comes as the syscall returns, so the action itself still
+ * happens: a read is stopped before the process sees a byte, but a file is
+ * already deleted or cut. */
+static __always_inline void file_deny(struct file_buf *b, const struct policy_rule *r,
+				      __u32 access)
+{
+	struct policy_opts *c = policy_settings();
+	__u32 tid = (__u32)bpf_get_current_pid_tgid();
+
+	b->e.rule_id = r->id;
+	b->e.access = r->deny & access;
+	b->e.verdict = VERDICT_AUDIT;
+	if (!r->enforce || !c)
+		return;
+	if (c->enforcer == ENFORCER_LSM) {
+		b->e.verdict = VERDICT_DENIED;
+		/* The open fails with EPERM: do not report it once more. */
+		bpf_map_delete_elem(&open_args, &tid);
+	} else if (c->enforcer == ENFORCER_KILL) {
+		b->e.verdict = VERDICT_KILLED;
+		bpf_send_signal(SIGKILL);
+	}
+}
+
+/* Applies the rules to a write to x, and to y if not NULL. */
+static __always_inline void file_policy(struct file_buf *b, __u64 sid,
+					struct dentry *x, struct dentry *y)
+{
+	struct policy_rule r = {};
+
+	if (policy_check(sid, x, LEASH_ACCESS_WRITE, &r) ||
+	    (y && policy_check(sid, y, LEASH_ACCESS_WRITE, &r)))
+		file_deny(b, &r, LEASH_ACCESS_WRITE);
+}
+
+/* Applies the rules to giving from a new name, to: a rename or a hard link.
+ * A rule of either kind on from denies it: under its new name the file
+ * would be out of the rule's reach. */
+static __always_inline void file_policy_move(struct file_buf *b, __u64 sid,
+					     struct dentry *from, struct dentry *to)
+{
+	struct policy_rule r = {};
+
+	if (policy_check(sid, from, LEASH_ACCESS_ANY, &r))
+		file_deny(b, &r, LEASH_ACCESS_ANY);
+	else if (policy_check(sid, to, LEASH_ACCESS_WRITE, &r))
+		file_deny(b, &r, LEASH_ACCESS_WRITE);
 }
 
 static __always_inline void put_path(struct file_buf *b, struct dentry *dentry,
@@ -181,7 +247,9 @@ int BPF_KPROBE(handle_file_open, struct file *file)
 	struct dentry *dentry;
 	struct file_buf *b;
 	struct open_key key = {};
-	__u32 flags;
+	struct policy_rule rule = {};
+	__u32 flags, access;
+	bool denied;
 	__u8 one = 1;
 
 	sid = current_session();
@@ -190,7 +258,10 @@ int BPF_KPROBE(handle_file_open, struct file *file)
 		return 0;
 
 	flags = BPF_CORE_READ(file, f_flags);
-	if ((flags & LEASH_O_ACCMODE) == 0) { /* O_RDONLY */
+	access = open_access(flags);
+	denied = policy_check(sid, dentry, access, &rule);
+	/* Every attempt a rule has a say about is reported. */
+	if (!denied && (flags & LEASH_O_ACCMODE) == 0) { /* O_RDONLY */
 		task = (struct task_struct *)bpf_get_current_task();
 		key.start_time = BPF_CORE_READ(task, group_leader, start_time);
 		key.ino = BPF_CORE_READ(dentry, d_inode, i_ino);
@@ -205,9 +276,94 @@ int BPF_KPROBE(handle_file_open, struct file *file)
 	if (!b)
 		return 0;
 	b->e.flags = flags;
+	if (denied)
+		file_deny(b, &rule, access);
 	put_path(b, dentry, BPF_CORE_READ(file, f_path.mnt));
 	file_submit(b);
 	return 0;
+}
+
+/* Creating and truncating a file, reported only when a rule has a say: with
+ * BPF LSM a denied open(2) with O_CREAT stops here and never gets to
+ * security_file_open. */
+SEC("kprobe/security_path_mknod")
+int BPF_KPROBE(handle_mknod, const struct path *dir, struct dentry *dentry, umode_t mode)
+{
+	struct policy_rule rule = {};
+	struct file_buf *b;
+	__u64 sid;
+
+	sid = current_session();
+	if (!policy_check(sid, dentry, LEASH_ACCESS_WRITE, &rule))
+		return 0;
+	b = file_begin(sid, FILE_CREATE, dentry);
+	if (!b)
+		return 0;
+	b->e.mode = mode;
+	file_deny(b, &rule, LEASH_ACCESS_WRITE);
+	put_path(b, dentry, BPF_CORE_READ(dir, mnt));
+	file_submit(b);
+	return 0;
+}
+
+SEC("kprobe/security_path_truncate")
+int BPF_KPROBE(handle_truncate, const struct path *path)
+{
+	struct policy_rule rule = {};
+	struct dentry *dentry;
+	struct file_buf *b;
+	__u64 sid;
+
+	sid = current_session();
+	dentry = BPF_CORE_READ(path, dentry);
+	if (!policy_check(sid, dentry, LEASH_ACCESS_WRITE, &rule))
+		return 0;
+	b = file_begin(sid, FILE_TRUNCATE, dentry);
+	if (!b)
+		return 0;
+	file_deny(b, &rule, LEASH_ACCESS_WRITE);
+	put_path(b, dentry, BPF_CORE_READ(path, mnt));
+	file_submit(b);
+	return 0;
+}
+
+/* A unix socket with a path: connecting to it hands work to whoever listens,
+ * a service manager for one, whose processes are in no session. To a rule
+ * it is a write to the socket file. Sockets without a path, abstract ones
+ * among them, have no file to put a rule on. */
+static __always_inline int unix_report(struct sock *peer)
+{
+	struct unix_sock *u = (struct unix_sock *)peer;
+	struct policy_rule rule = {};
+	struct dentry *dentry;
+	struct file_buf *b;
+	__u64 sid;
+
+	sid = current_session();
+	if (!sid)
+		return 0;
+	dentry = BPF_CORE_READ(u, path.dentry);
+	if (!dentry || !policy_check(sid, dentry, LEASH_ACCESS_WRITE, &rule))
+		return 0;
+	b = file_begin(sid, FILE_SOCKET, dentry);
+	if (!b)
+		return 0;
+	file_deny(b, &rule, LEASH_ACCESS_WRITE);
+	put_path(b, dentry, BPF_CORE_READ(u, path.mnt));
+	file_submit(b);
+	return 0;
+}
+
+SEC("kprobe/security_unix_stream_connect")
+int BPF_KPROBE(handle_unix_connect, struct sock *sock, struct sock *other)
+{
+	return unix_report(other);
+}
+
+SEC("kprobe/security_unix_may_send")
+int BPF_KPROBE(handle_unix_send, struct socket *sock, struct socket *other)
+{
+	return unix_report(BPF_CORE_READ(other, sk));
 }
 
 /* Failed opens. security_file_open runs only once the kernel has found the
@@ -217,20 +373,6 @@ int BPF_KPROBE(handle_file_open, struct file *file)
  * arguments by thread, exit reports the open if it failed. There is no dentry
  * to walk up from, so outside sessions a failed open is reported in the host
  * scope only, not for the watched directories. */
-struct open_args {
-	__u64 filename; /* user pointer */
-	__s32 dfd;
-	__u32 flags;
-};
-
-/* LRU: a thread killed inside open(2) never reaches the exit. */
-struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 16384);
-	__type(key, __u32); /* tid */
-	__type(value, struct open_args);
-} open_args SEC(".maps");
-
 #define LEASH_AT_FDCWD -100
 /* creat(2) is open(2) with these flags; the values are the same on x86 and
  * arm64. */
@@ -378,6 +520,7 @@ int BPF_KPROBE(handle_rename, const struct path *old_dir, struct dentry *old_den
 	if (!b)
 		return 0;
 	b->e.flags = flags;
+	file_policy_move(b, sid, old_dentry, new_dentry);
 	put_path(b, old_dentry, BPF_CORE_READ(old_dir, mnt));
 	put_target(b, new_dentry, BPF_CORE_READ(new_dir, mnt));
 	file_submit(b);
@@ -396,6 +539,7 @@ int BPF_KPROBE(handle_unlink, const struct path *dir, struct dentry *dentry)
 	b = file_begin(sid, FILE_UNLINK, dentry);
 	if (!b)
 		return 0;
+	file_policy(b, sid, dentry, NULL);
 	put_path(b, dentry, BPF_CORE_READ(dir, mnt));
 	file_submit(b);
 	return 0;
@@ -414,6 +558,7 @@ int BPF_KPROBE(handle_mkdir, const struct path *dir, struct dentry *dentry, umod
 	if (!b)
 		return 0;
 	b->e.mode = mode;
+	file_policy(b, sid, dentry, NULL);
 	put_path(b, dentry, BPF_CORE_READ(dir, mnt));
 	file_submit(b);
 	return 0;
@@ -431,6 +576,7 @@ int BPF_KPROBE(handle_rmdir, const struct path *dir, struct dentry *dentry)
 	b = file_begin(sid, FILE_RMDIR, dentry);
 	if (!b)
 		return 0;
+	file_policy(b, sid, dentry, NULL);
 	put_path(b, dentry, BPF_CORE_READ(dir, mnt));
 	file_submit(b);
 	return 0;
@@ -451,6 +597,7 @@ int BPF_KPROBE(handle_chmod, const struct path *path, umode_t mode)
 	if (!b)
 		return 0;
 	b->e.mode = mode;
+	file_policy(b, sid, dentry, NULL);
 	put_path(b, dentry, BPF_CORE_READ(path, mnt));
 	file_submit(b);
 	return 0;
@@ -472,6 +619,7 @@ int BPF_KPROBE(handle_link, struct dentry *old_dentry, const struct path *new_di
 	if (!b)
 		return 0;
 	mnt = BPF_CORE_READ(new_dir, mnt);
+	file_policy_move(b, sid, old_dentry, new_dentry);
 	put_path(b, old_dentry, mnt);
 	put_target(b, new_dentry, mnt);
 	file_submit(b);
@@ -495,6 +643,7 @@ int BPF_KPROBE(handle_symlink, const struct path *dir, struct dentry *dentry,
 	b = file_begin(sid, FILE_SYMLINK, dentry);
 	if (!b)
 		return 0;
+	file_policy(b, sid, dentry, NULL);
 	put_path(b, dentry, BPF_CORE_READ(dir, mnt));
 	off = b->e.path_len & LEASH_PATH_MASK;
 	n = bpf_probe_read_kernel_str(&b->paths[off], LEASH_PATH_MAX, old_name);

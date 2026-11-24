@@ -25,7 +25,7 @@ type Pipeline struct {
 }
 
 // Output passes on the events of the classes it shows, every sensitive one,
-// and the process events (exec, fork, exit) of all classes: they are few,
+// every one a policy rule had a say about, and the process events (exec, fork, exit) of all classes: they are few,
 // and they show every command the agent ran. It counts the rest by session
 // and class, and passes on the counts as summary events. When it shows
 // only some classes, it drops events outside sessions.
@@ -118,7 +118,8 @@ func (o *Output) pass(ev sensor.Event) {
 	if o.show != nil && ev.Session == 0 {
 		return
 	}
-	if o.show == nil || o.show[ev.Class] || ev.Sensitive || ev.Exec != nil || ev.Fork != nil || ev.Exit != nil {
+	if o.show == nil || o.show[ev.Class] || ev.Sensitive || ev.Exec != nil || ev.Fork != nil || ev.Exit != nil ||
+		ev.File != nil && ev.File.Policy != nil {
 		o.out(ev)
 		return
 	}

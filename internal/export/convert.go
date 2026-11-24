@@ -23,16 +23,25 @@ var classes = map[string]leashv1.Class{
 }
 
 var fileOps = map[string]leashv1.FileOp{
-	"open":    leashv1.FileOp_FILE_OP_OPEN,
-	"rename":  leashv1.FileOp_FILE_OP_RENAME,
-	"unlink":  leashv1.FileOp_FILE_OP_UNLINK,
-	"mkdir":   leashv1.FileOp_FILE_OP_MKDIR,
-	"rmdir":   leashv1.FileOp_FILE_OP_RMDIR,
-	"chmod":   leashv1.FileOp_FILE_OP_CHMOD,
-	"link":    leashv1.FileOp_FILE_OP_LINK,
-	"symlink": leashv1.FileOp_FILE_OP_SYMLINK,
-	"write":   leashv1.FileOp_FILE_OP_WRITE,
-	"scan":    leashv1.FileOp_FILE_OP_SCAN,
+	"open":     leashv1.FileOp_FILE_OP_OPEN,
+	"rename":   leashv1.FileOp_FILE_OP_RENAME,
+	"unlink":   leashv1.FileOp_FILE_OP_UNLINK,
+	"mkdir":    leashv1.FileOp_FILE_OP_MKDIR,
+	"rmdir":    leashv1.FileOp_FILE_OP_RMDIR,
+	"chmod":    leashv1.FileOp_FILE_OP_CHMOD,
+	"link":     leashv1.FileOp_FILE_OP_LINK,
+	"symlink":  leashv1.FileOp_FILE_OP_SYMLINK,
+	"write":    leashv1.FileOp_FILE_OP_WRITE,
+	"scan":     leashv1.FileOp_FILE_OP_SCAN,
+	"create":   leashv1.FileOp_FILE_OP_CREATE,
+	"truncate": leashv1.FileOp_FILE_OP_TRUNCATE,
+	"socket":   leashv1.FileOp_FILE_OP_SOCKET,
+}
+
+var verdicts = map[string]leashv1.Verdict{
+	"audit":  leashv1.Verdict_VERDICT_AUDIT,
+	"denied": leashv1.Verdict_VERDICT_DENIED,
+	"killed": leashv1.Verdict_VERDICT_KILLED,
 }
 
 // convert turns an event into its wire form, with secrets in argv
@@ -108,5 +117,14 @@ func file(f *sensor.File) *leashv1.File {
 		}
 	}
 	fmt.Sscanf(f.Dev, "%d:%d", &pf.DevMajor, &pf.DevMinor)
+	if p := f.Policy; p != nil {
+		pf.Policy = &leashv1.Policy{
+			RuleId:  p.RuleID,
+			Rule:    p.Rule,
+			Verdict: verdicts[p.Verdict],
+			Read:    slices.Contains(p.Access, "read"),
+			Write:   slices.Contains(p.Access, "write"),
+		}
+	}
 	return pf
 }

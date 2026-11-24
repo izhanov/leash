@@ -23,6 +23,7 @@ var ErrBusy = errors.New("another leashd uses it")
 var pinnedMaps = []string{
 	"events", "drops", "tracked", "track_comms", "exit_reported",
 	"opens_seen", "llm_endpoints", "scope", "watched_dirs",
+	"policy_dirs", "policy_conf",
 }
 
 // pins is a bpffs directory with the hooks in links/ and the maps in maps/,

@@ -13,7 +13,7 @@ import (
 
 // fileOp decodes a file record; paths holds the path and the target back to
 // back.
-func fileOp(e *loader.FileEvent, paths []byte) (*File, error) {
+func (s *Sensor) fileOp(e *loader.FileEvent, paths []byte) (*File, error) {
 	f := &File{
 		Path:          string(paths[:e.PathLen]),
 		PathTruncated: e.PathTruncated != 0,
@@ -41,6 +41,13 @@ func fileOp(e *loader.FileEvent, paths []byte) (*File, error) {
 		f.Op = "link"
 	case loader.FileSymlink:
 		f.Op = "symlink"
+	case loader.FileCreate:
+		f.Op = "create"
+		f.Mode = fmt.Sprintf("%04o", e.Mode&0o7777)
+	case loader.FileTruncate:
+		f.Op = "truncate"
+	case loader.FileSocket:
+		f.Op = "socket"
 	default:
 		return nil, fmt.Errorf("unknown file op %d", e.Op)
 	}
@@ -50,6 +57,10 @@ func fileOp(e *loader.FileEvent, paths []byte) (*File, error) {
 	}
 	if e.Err != 0 {
 		failedOpen(f, unix.Errno(-e.Err))
+	}
+	if e.Verdict != loader.VerdictNone {
+		name, id := s.rule(e.RuleId)
+		f.Policy = &Policy{Rule: name, RuleID: id, Verdict: verdicts[e.Verdict], Access: access(e.Access)}
 	}
 	return f, nil
 }
@@ -69,6 +80,23 @@ func failedOpen(f *File, errno unix.Errno) {
 	}
 	f.Path = filepath.Clean(f.Path)
 	f.Target, f.TargetTruncated = "", false
+}
+
+var verdicts = map[uint8]string{
+	loader.VerdictAudit:  "audit",
+	loader.VerdictDenied: "denied",
+	loader.VerdictKilled: "killed",
+}
+
+func access(bits uint8) []string {
+	var names []string
+	if bits&1 != 0 {
+		names = append(names, "read")
+	}
+	if bits&2 != 0 {
+		names = append(names, "write")
+	}
+	return names
 }
 
 func renameFlags(fl uint32) []string {

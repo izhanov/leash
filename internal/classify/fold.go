@@ -99,6 +99,12 @@ func (f *Folder) Push(ev sensor.Event, now time.Time) {
 		return
 	}
 
+	// What a rule had a say about is never folded away.
+	if fl.Policy != nil {
+		f.emit(ev)
+		return
+	}
+
 	wk := writeKey{ev.PID, fl.Path}
 	if w := f.writes[wk]; w != nil {
 		if fl.Op == "rename" && renameOver(fl) {

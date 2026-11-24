@@ -68,8 +68,9 @@ type Exit struct {
 // checks it, so the action may still fail. An open that failed is reported
 // after the fact, with Error set.
 type File struct {
-	// Op is open, rename, unlink, mkdir, rmdir, chmod, link or symlink.
-	// leashd folds runs of raw events into write and scan; see Folded.
+	// Op is open, rename, unlink, mkdir, rmdir, chmod, link or symlink;
+	// create and truncate come only with Policy set. leashd folds runs of
+	// raw events into write and scan; see Folded.
 	Op   string `json:"op"`
 	Path string `json:"path"`
 	// PathTruncated means Path lost its leading components: the file was
@@ -95,6 +96,23 @@ type File struct {
 	// Folded is the number of raw events a write or scan stands for: a
 	// scan opened that many directories under Path.
 	Folded int `json:"folded,omitempty"`
+	// Policy is set when a rule denies the action.
+	Policy *Policy `json:"policy,omitempty"`
+}
+
+// Policy is what a rule did about a file action.
+type Policy struct {
+	// Rule is the rule's name; RuleID is its id at the collector, 0 for a
+	// rule from a local file.
+	Rule   string `json:"rule"`
+	RuleID uint64 `json:"rule_id,omitempty"`
+	// Verdict is audit: the rule does not enforce and the action went
+	// through; denied: it failed with EPERM; or killed: the process got
+	// SIGKILL, but the action itself still happened.
+	Verdict string `json:"verdict"`
+	// Access is what the rule denied of what the action asked for: read,
+	// write or both.
+	Access []string `json:"access"`
 }
 
 // Connect is a connect(2) to an IPv4 or IPv6 address, reported before the

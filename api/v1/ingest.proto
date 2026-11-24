@@ -1,5 +1,6 @@
-// Events from leashd to a collector. leashd batches events and pushes each
-// batch until the collector stores it. Every call carries the account's
+// Events from leashd to a collector, and rules from the collector to leashd.
+// leashd batches events and pushes each batch until the collector stores it,
+// and asks for the rules every second or so. Every call carries the account's
 // ingest key in the metadata: "authorization: Bearer <key>".
 syntax = "proto3";
 
@@ -13,6 +14,109 @@ service Ingest {
   // Push stores one batch. On error leashd sends the same batch again, so the
   // collector drops batches whose seq it has already stored.
   rpc Push(PushRequest) returns (PushResponse);
+  // GetPolicy returns the rules for the host: what agents on it may not do.
+  // leashd calls it over and over and applies what changed.
+  rpc GetPolicy(PolicyRequest) returns (PolicyResponse);
+}
+
+message PolicyRequest {
+  Host host = 1;
+  // The version leashd has, from the previous response; empty at start.
+  string have = 2;
+  // How this host stops a denied action: "lsm" fails it with EPERM, "kill"
+  // sends the process SIGKILL after the fact.
+  string enforcer = 3;
+  // What this leashd can apply: see Rule.requires. Known so far: "file",
+  // "file.glob".
+  repeated string capabilities = 4;
+  // What became of the rules on this host. Sent when it changes and now
+  // and then; absent means no news.
+  PolicyStatus status = 5;
+}
+
+message PolicyResponse {
+  // Changes whenever the rules do.
+  string version = 1;
+  // The rules are the ones leashd has: rules is empty and means nothing.
+  bool unchanged = 2;
+  repeated Rule rules = 3;
+}
+
+// One thing agents may not do: who, to what, and what happens then.
+//
+// The contract grows by new kinds of resource, new fields of Subject and
+// new effects. A leashd from before such a change does not see the new
+// field and would apply the rule wider or narrower than it was meant, so
+// every rule lists what it takes to apply it as written, and a leashd that
+// lacks any of it applies nothing of the rule and reports it unsupported.
+message Rule {
+  // The collector's id of the rule; comes back in the events it decides
+  // and in RuleStatus.
+  uint64 id = 1;
+  string name = 2;
+  // Whom the rule binds. Absent: the processes of every agent session.
+  Subject subject = 3;
+  Effect effect = 4;
+  // The capabilities leashd needs to apply the rule as written.
+  repeated string requires = 5;
+  // What the rule is about. None set: a kind this leashd does not know.
+  oneof resource {
+    FileAccess file = 10;
+  }
+}
+
+// Whom a rule binds: every condition set must hold. Needs the capability
+// "subject.agents" when agents is set.
+message Subject {
+  // Sessions of these agents, by name as in Session.agent; empty is any.
+  repeated string agents = 1;
+}
+
+enum Effect {
+  EFFECT_UNSPECIFIED = 0;
+  // Stop the action.
+  EFFECT_DENY = 1;
+  // Let it through and mark the event.
+  EFFECT_AUDIT = 2;
+}
+
+// Reading or writing files; capability "file". A unix socket with a path is
+// a file here: connecting or sending to it is a write.
+message FileAccess {
+  // Absolute paths. A directory covers everything below it. With the
+  // capability "file.glob" a path may have *, ? and [] in it, matched
+  // against what exists on the host, again and again.
+  repeated string paths = 1;
+  bool read = 2;
+  bool write = 3;
+}
+
+message PolicyStatus {
+  // The version of the rules the statuses are about.
+  string version = 1;
+  repeated RuleStatus rules = 2;
+}
+
+message RuleStatus {
+  uint64 id = 1;
+  RuleState state = 2;
+  // Paths of the rule that do not exist on the host now; the rule covers
+  // them once they appear.
+  repeated string missing = 3;
+  // Why the rule is not applied, for a person to read.
+  string detail = 4;
+}
+
+enum RuleState {
+  RULE_STATE_UNSPECIFIED = 0;
+  // In the kernel, on at least one path.
+  RULE_STATE_APPLIED = 1;
+  // None of its paths exists yet.
+  RULE_STATE_WAITING = 2;
+  // This leashd cannot apply it as written and applies nothing of it.
+  RULE_STATE_UNSUPPORTED = 3;
+  // It should have been applied and was not: see detail.
+  RULE_STATE_FAILED = 4;
 }
 
 message PushRequest {
@@ -113,6 +217,32 @@ enum FileOp {
   FILE_OP_WRITE = 9;
   // Folded by leashd: directories opened one after another under path.
   FILE_OP_SCAN = 10;
+  // Creating a file and truncate(2): sent only with policy set. A created
+  // file is otherwise an open with O_CREAT.
+  FILE_OP_CREATE = 11;
+  FILE_OP_TRUNCATE = 12;
+  // A connect or send to a unix socket with a path; only with policy set.
+  FILE_OP_SOCKET = 13;
+}
+
+enum Verdict {
+  VERDICT_UNSPECIFIED = 0;
+  // The rule does not enforce: the action went through.
+  VERDICT_AUDIT = 1;
+  // The action failed with EPERM.
+  VERDICT_DENIED = 2;
+  // The process got SIGKILL, but the action itself still happened.
+  VERDICT_KILLED = 3;
+}
+
+// What a rule did about a file action.
+message Policy {
+  uint64 rule_id = 1; // Rule.id; 0 for a rule from a local file
+  string rule = 2;    // Rule.name
+  Verdict verdict = 3;
+  // What the rule denied of what the action asked for.
+  bool read = 4;
+  bool write = 5;
 }
 
 // Reported when the kernel checks the action, so it may still fail.
@@ -138,6 +268,8 @@ message File {
   // open: the errno name if it failed, such as ENOENT. path is then the name
   // asked for, made absolute but not resolved, and dev and ino are 0.
   string error = 13;
+  // Set when a rule denies the action.
+  Policy policy = 14;
 }
 
 // connect(2) to an IPv4 or IPv6 address, reported before the connection is

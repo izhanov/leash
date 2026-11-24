@@ -27,10 +27,16 @@ struct {
 
 /* Session of each process of a watched agent, by tgid: a new session at exec
  * by name (and from /proc at start), inherited at fork, removed at exit.
- * Session ids are random, 63 bits, never 0. */
+ * Session ids are random, 63 bits, never 0.
+ *
+ * Not an LRU map: rules apply by session, and an agent that forks more
+ * processes than an LRU holds would push its own entry out and walk free.
+ * Sized above what a host runs at once (threads-max is about 63 thousand
+ * with 8 GB); entries are allocated as processes join. */
 struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 16384);
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 262144);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__type(key, __u32);
 	__type(value, __u64);
 } tracked SEC(".maps");

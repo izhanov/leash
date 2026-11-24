@@ -21,3 +21,12 @@ echo 'export PATH=/usr/local/go/bin:$HOME/go/bin:$PATH' > /etc/profile.d/go.sh
 
 # CO-RE needs kernel BTF: fail provisioning early if it is missing.
 test -f /sys/kernel/btf/vmlinux
+
+# BPF LSM is built in but off: add it to the active security modules, so
+# that rules deny with EPERM (D21). Takes effect at the next boot; on arm64
+# before 6.4 the kernel cannot attach LSM programs and leashd falls back to
+# SIGKILL.
+if ! grep -qw bpf /sys/kernel/security/lsm; then
+  echo "GRUB_CMDLINE_LINUX=\"\$GRUB_CMDLINE_LINUX lsm=$(cat /sys/kernel/security/lsm),bpf\"" > /etc/default/grub.d/99-leash-lsm.cfg
+  update-grub
+fi
