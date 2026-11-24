@@ -22,7 +22,7 @@ var ErrBusy = errors.New("another leashd uses it")
 // are scratch space and start empty each time.
 var pinnedMaps = []string{
 	"events", "drops", "tracked", "track_comms", "exit_reported",
-	"opens_seen", "llm_endpoints",
+	"opens_seen", "llm_endpoints", "scope", "watched_dirs",
 }
 
 // pins is a bpffs directory with the hooks in links/ and the maps in maps/,

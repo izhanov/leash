@@ -201,6 +201,24 @@ func TestOutsideSessions(t *testing.T) {
 	if ev.Class != "" {
 		t.Errorf("got class %q", ev.Class)
 	}
+
+	// File events come from the watched directories or the host scope.
+	for _, tt := range []struct {
+		ev        sensor.Event
+		sensitive bool
+	}{
+		{open(11, "cat", home+"/.ssh/id_ed25519", "O_RDONLY"), true},
+		{open(11, "cat", home+"/proj/main.go", "O_RDONLY"), false},
+		{fileOp(11, "cp", "link", home+"/proj/key", home+"/.ssh/id_ed25519"), true},
+	} {
+		ev := tt.ev
+		ev.Session = 0
+		c.Classify(&ev)
+		if ev.Class != "" || ev.Sensitive != tt.sensitive {
+			t.Errorf("%s %s: class %q, sensitive %v; want no class, sensitive %v",
+				ev.File.Op, ev.File.Path, ev.Class, ev.Sensitive, tt.sensitive)
+		}
+	}
 }
 
 func TestForgetSession(t *testing.T) {

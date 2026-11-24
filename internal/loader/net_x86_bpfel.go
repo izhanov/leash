@@ -44,6 +44,13 @@ type netEndpointKey struct {
 	Port   uint16
 }
 
+type netScopeSettings struct {
+	_        structs.HostLayout
+	Host     uint32
+	Self     uint32
+	Watching uint32
+}
+
 // Names of all BPF objects in the ELF.
 //
 // Used for safe lookups in a Collection or CollectionSpec.
@@ -51,6 +58,7 @@ const (
 	netMapDrops          = "drops"
 	netMapEvents         = "events"
 	netMapLlmEndpoints   = "llm_endpoints"
+	netMapScope          = "scope"
 	netMapTracked        = "tracked"
 	netProgHandleConnect = "handle_connect"
 	netVarUnusedConnect  = "unused_connect"
@@ -108,6 +116,7 @@ type netMapSpecs struct {
 	Drops        *ebpf.MapSpec `ebpf:"drops"`
 	Events       *ebpf.MapSpec `ebpf:"events"`
 	LlmEndpoints *ebpf.MapSpec `ebpf:"llm_endpoints"`
+	Scope        *ebpf.MapSpec `ebpf:"scope"`
 	Tracked      *ebpf.MapSpec `ebpf:"tracked"`
 }
 
@@ -141,6 +150,7 @@ type netMaps struct {
 	Drops        *ebpf.Map `ebpf:"drops"`
 	Events       *ebpf.Map `ebpf:"events"`
 	LlmEndpoints *ebpf.Map `ebpf:"llm_endpoints"`
+	Scope        *ebpf.Map `ebpf:"scope"`
 	Tracked      *ebpf.Map `ebpf:"tracked"`
 }
 
@@ -149,6 +159,7 @@ func (m *netMaps) Close() error {
 		m.Drops,
 		m.Events,
 		m.LlmEndpoints,
+		m.Scope,
 		m.Tracked,
 	)
 }

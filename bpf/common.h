@@ -81,8 +81,9 @@ struct file_event {
 	__u8 target_truncated;
 };
 
-/* connect(2) to an IPv4 or IPv6 address by a tracked process, or by any
- * process to an LLM endpoint: that connect starts its session. */
+/* connect(2) to an IPv4 or IPv6 address by a tracked process, by any process
+ * to an LLM endpoint: that connect starts its session, or by any process at
+ * all in the host scope. */
 struct connect_event {
 	struct event_header hdr;
 	__u8 addr[16];   /* IPv4 in the first 4 bytes */

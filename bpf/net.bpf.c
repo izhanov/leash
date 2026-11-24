@@ -3,6 +3,7 @@
  * is found: the process starts a session, which its descendants inherit. */
 
 #include "leash.h"
+#include "scope.h"
 #include <bpf/bpf_endian.h>
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
@@ -70,9 +71,11 @@ int BPF_KPROBE(handle_connect, struct socket *sock, struct sockaddr *address, in
 		endpoint = bpf_map_lookup_elem(&llm_endpoints, &key);
 	}
 	sid = session_of(tgid);
-	if (!sid) {
-		if (!endpoint)
+	if (!sid && !endpoint) {
+		/* Outside sessions: reported in the host scope only. */
+		if (!host_scope())
 			return 0;
+	} else if (!sid) {
 		sid = new_session_id();
 		/* Compare as int, see handle_exit in process.bpf.c. Another
 		 * thread may have started the session first: then join it. */

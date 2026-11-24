@@ -13,6 +13,13 @@ import (
 	"github.com/cilium/ebpf"
 )
 
+type fileDirKey struct {
+	_   structs.HostLayout
+	Ino uint64
+	Dev uint32
+	Pad uint32
+}
+
 type fileFileBuf struct {
 	_     structs.HostLayout
 	E     fileFileEvent
@@ -68,6 +75,13 @@ type fileOpenKey struct {
 	Dev       uint32
 }
 
+type fileScopeSettings struct {
+	_        structs.HostLayout
+	Host     uint32
+	Self     uint32
+	Watching uint32
+}
+
 // Names of all BPF objects in the ELF.
 //
 // Used for safe lookups in a Collection or CollectionSpec.
@@ -77,7 +91,9 @@ const (
 	fileMapFileBufs            = "file_bufs"
 	fileMapOpenArgs            = "open_args"
 	fileMapOpensSeen           = "opens_seen"
+	fileMapScope               = "scope"
 	fileMapTracked             = "tracked"
+	fileMapWatchedDirs         = "watched_dirs"
 	fileProgHandleChmod        = "handle_chmod"
 	fileProgHandleCreatEnter   = "handle_creat_enter"
 	fileProgHandleCreatExit    = "handle_creat_exit"
@@ -161,12 +177,14 @@ type fileProgramSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type fileMapSpecs struct {
-	Drops     *ebpf.MapSpec `ebpf:"drops"`
-	Events    *ebpf.MapSpec `ebpf:"events"`
-	FileBufs  *ebpf.MapSpec `ebpf:"file_bufs"`
-	OpenArgs  *ebpf.MapSpec `ebpf:"open_args"`
-	OpensSeen *ebpf.MapSpec `ebpf:"opens_seen"`
-	Tracked   *ebpf.MapSpec `ebpf:"tracked"`
+	Drops       *ebpf.MapSpec `ebpf:"drops"`
+	Events      *ebpf.MapSpec `ebpf:"events"`
+	FileBufs    *ebpf.MapSpec `ebpf:"file_bufs"`
+	OpenArgs    *ebpf.MapSpec `ebpf:"open_args"`
+	OpensSeen   *ebpf.MapSpec `ebpf:"opens_seen"`
+	Scope       *ebpf.MapSpec `ebpf:"scope"`
+	Tracked     *ebpf.MapSpec `ebpf:"tracked"`
+	WatchedDirs *ebpf.MapSpec `ebpf:"watched_dirs"`
 }
 
 // fileVariableSpecs contains global variables before they are loaded into the kernel.
@@ -196,12 +214,14 @@ func (o *fileObjects) Close() error {
 //
 // It can be passed to loadFileObjects or ebpf.CollectionSpec.LoadAndAssign.
 type fileMaps struct {
-	Drops     *ebpf.Map `ebpf:"drops"`
-	Events    *ebpf.Map `ebpf:"events"`
-	FileBufs  *ebpf.Map `ebpf:"file_bufs"`
-	OpenArgs  *ebpf.Map `ebpf:"open_args"`
-	OpensSeen *ebpf.Map `ebpf:"opens_seen"`
-	Tracked   *ebpf.Map `ebpf:"tracked"`
+	Drops       *ebpf.Map `ebpf:"drops"`
+	Events      *ebpf.Map `ebpf:"events"`
+	FileBufs    *ebpf.Map `ebpf:"file_bufs"`
+	OpenArgs    *ebpf.Map `ebpf:"open_args"`
+	OpensSeen   *ebpf.Map `ebpf:"opens_seen"`
+	Scope       *ebpf.Map `ebpf:"scope"`
+	Tracked     *ebpf.Map `ebpf:"tracked"`
+	WatchedDirs *ebpf.Map `ebpf:"watched_dirs"`
 }
 
 func (m *fileMaps) Close() error {
@@ -211,7 +231,9 @@ func (m *fileMaps) Close() error {
 		m.FileBufs,
 		m.OpenArgs,
 		m.OpensSeen,
+		m.Scope,
 		m.Tracked,
+		m.WatchedDirs,
 	)
 }
 

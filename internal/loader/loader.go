@@ -21,6 +21,8 @@ type (
 	ConnectEvent = netConnectEvent
 	// EndpointKey is a key of the LLMEndpoints map.
 	EndpointKey = netEndpointKey
+	// DirKey is a key of the watched directories map.
+	DirKey = fileDirKey
 )
 
 // Event types from enum event_type in bpf/common.h.
@@ -120,6 +122,8 @@ func Load(pin string) (*Objects, error) {
 		o.Close()
 		return nil, loadError("file", err)
 	}
+	// The net object also follows the scope the file object owns.
+	shared.MapReplacements["scope"] = o.file.Scope
 	nspec, err := loadNet()
 	if err != nil {
 		o.Close()

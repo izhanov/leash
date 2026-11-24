@@ -34,6 +34,10 @@ const statsInterval = 10 * time.Second
 // by at most its hold plus this.
 const tickEvery = 100 * time.Millisecond
 
+// rewatchEvery is how long a watched directory that was made again goes
+// unwatched at most.
+const rewatchEvery = 5 * time.Second
+
 // sweepAfter are the delays at which to look again for clients connected to
 // a newly added endpoint: one may have connected while it was resolved, and
 // an LLM request keeps its connection open for seconds.
@@ -50,6 +54,8 @@ func run() error {
 	track := flag.String("track", "claude", "comma-separated process names to track from exec, with their descendants")
 	llm := flag.String("llm", detect.DefaultEndpoints, "comma-separated LLM API host:port; a process that connects to one is tracked as an agent")
 	llmEnv := flag.String("llm-env", detect.DefaultEnvVars, "comma-separated environment variables with LLM API base URLs; their hosts are added to -llm")
+	watch := flag.String("watch", "", "comma-separated directories: file actions in them and below are reported whoever does them, not only agents")
+	scope := flag.String("scope", "session", "what to report besides agent sessions: session reports process starts and exits of the whole host and file actions in -watch; host also reports every file action and connection on the host, which is a lot of events")
 	show := flag.String("show", "", "comma-separated classes to print: system, toolchain, vcs, agent_internal, workspace; empty prints all. Sensitive events are always printed")
 	raw := flag.Bool("raw", false, "print raw events: do not fold writes, scans and forks")
 	profiles := flag.String("profiles", "", "directory with YAML rules that replace or add to the built-in ones")
@@ -70,6 +76,10 @@ func run() error {
 			return fmt.Errorf("%w; stop it first", err)
 		}
 		return err
+	}
+
+	if *scope != "session" && *scope != "host" {
+		return fmt.Errorf("-scope: %q is not session or host", *scope)
 	}
 
 	endpoints, err := detect.ParseEndpoints(splitList(*llm))
@@ -129,6 +139,18 @@ func run() error {
 
 	if err := objs.Track(splitList(*track)); err != nil {
 		return err
+	}
+
+	watched := splitList(*watch)
+	missing, err := objs.SetScope(*scope == "host", watched)
+	if err != nil {
+		return err
+	}
+	for _, d := range missing {
+		slog.Warn("watched directory does not exist yet", "dir", d)
+	}
+	if len(watched) > 0 {
+		go rewatch(ctx, objs, *scope == "host", watched)
 	}
 
 	r := detect.NewResolver(reg, objs.LLMEndpoints)
@@ -238,6 +260,23 @@ func newExporter(addr, keyFile, ca string, classes []string, lost func() uint64)
 		Classes: classes,
 		Lost:    lost,
 	})
+}
+
+// rewatch resolves the watched directories again every rewatchEvery: one
+// that was removed and made again is a new inode.
+func rewatch(ctx context.Context, objs *loader.Objects, host bool, dirs []string) {
+	t := time.NewTicker(rewatchEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if _, err := objs.SetScope(host, dirs); err != nil {
+				slog.Error("watch directories", "err", err)
+			}
+		}
+	}
 }
 
 func tick(ctx context.Context, p *classify.Pipeline) {

@@ -97,7 +97,8 @@ func lookupHome(uid uint32) string {
 
 // Classify sets ev.Class and ev.Sensitive. Events outside agent sessions
 // get no class: the kernel reports processes of the whole host so that
-// leashd knows the process tree, but only sessions are the agent's.
+// leashd knows the process tree, but only sessions are the agent's. Their
+// file events are still marked sensitive.
 func (c *Classifier) Classify(ev *sensor.Event) {
 	p := c.proc(ev)
 	s := c.sessions[ev.Session]
@@ -119,6 +120,11 @@ func (c *Classifier) Classify(ev *sensor.Event) {
 
 	ev.Class, ev.Sensitive = "", false
 	if ev.Session == 0 {
+		// A file event from outside sessions is in a watched directory, or
+		// the scope is the host: whether it touched secrets still matters.
+		if ev.File != nil {
+			ev.Sensitive = c.sensitive(ev)
+		}
 		if ev.Type == "exit" {
 			c.forget(ev.PID)
 		}
@@ -228,6 +234,20 @@ func (c *Classifier) profile(ev *sensor.Event, s *session) *Profile {
 	return s.profile
 }
 
+// sensitive reports whether a file event touches secrets by its path or its
+// target: the new path of rename and link, or what a symlink points to.
+func (c *Classifier) sensitive(ev *sensor.Event) bool {
+	f := ev.File
+	u := c.user(ev.UID)
+	if u.sensitive.match(split(f.Path), f.PathTruncated) {
+		return true
+	}
+	if f.Target == "" {
+		return false
+	}
+	return u.sensitive.match(split(f.Target), f.TargetTruncated || f.Target[0] != '/')
+}
+
 func (c *Classifier) file(ev *sensor.Event, p *proc, prof *Profile) {
 	f := ev.File
 	u := c.user(ev.UID)
@@ -243,8 +263,7 @@ func (c *Classifier) file(ev *sensor.Event, p *proc, prof *Profile) {
 		}
 	}
 
-	ev.Sensitive = u.sensitive.match(path, f.PathTruncated) ||
-		target != nil && u.sensitive.match(target, targetTrunc)
+	ev.Sensitive = c.sensitive(ev)
 
 	if prof != nil {
 		pr := u.profile(prof)

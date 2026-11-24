@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
-/* File actions by tracked processes. LSM hooks run once the kernel has found
- * the file, so paths come from the dentry tree, not from syscall arguments:
- * agents open files as "/proc/self/fd/28/notes.txt". */
+/* File actions by tracked processes, and by any process in the watched
+ * directories. LSM hooks run once the kernel has found the file, so paths
+ * come from the dentry tree, not from syscall arguments: agents open files
+ * as "/proc/self/fd/28/notes.txt". */
 
 #include "leash.h"
 #include "path.h"
+#include "scope.h"
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
@@ -49,6 +51,66 @@ const struct file_event *unused_file __attribute__((unused));
 static __always_inline __u64 current_session(void)
 {
 	return session_of(bpf_get_current_pid_tgid() >> 32);
+}
+
+/* Directories whose files are reported whoever touches them: what an agent
+ * did before it was found, and what people do next to it. Written by leashd
+ * from -watch. dev is the kernel dev_t, as in file_event. */
+struct dir_key {
+	__u64 ino;
+	__u32 dev;
+	__u32 pad;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 1024);
+	__type(key, struct dir_key);
+	__type(value, __u8);
+} watched_dirs SEC(".maps");
+
+#define LEASH_WATCH_DEPTH 32 /* directories above the file */
+
+/* Whether dentry is a watched directory or lies under one, by the inodes of
+ * its ancestors: a symlink, ".." or chroot does not get around it. The walk
+ * stays on one filesystem, so what is mounted inside a watched directory is
+ * not under it, and a file deeper than LEASH_WATCH_DEPTH is missed. A name
+ * that does not exist yet has no inode and matches from its directory up. */
+static __noinline bool under_watched(struct dentry *dentry)
+{
+	struct dir_key key = {};
+	struct dentry *parent;
+	int i;
+
+	key.dev = BPF_CORE_READ(dentry, d_sb, s_dev);
+#pragma clang loop unroll(disable)
+	for (i = 0; i <= LEASH_WATCH_DEPTH; i++) {
+		key.ino = BPF_CORE_READ(dentry, d_inode, i_ino);
+		if (bpf_map_lookup_elem(&watched_dirs, &key))
+			return true;
+		parent = BPF_CORE_READ(dentry, d_parent);
+		if (parent == dentry)
+			break;
+		dentry = parent;
+	}
+	return false;
+}
+
+/* Whether to report an action on dentry by the current process: it is in a
+ * session, or the scope takes it in. The session check comes first, so a
+ * process outside sessions pays for the walk only when something is watched. */
+static __always_inline bool wanted(__u64 sid, struct dentry *dentry)
+{
+	struct scope_settings *s;
+
+	if (sid)
+		return true;
+	s = outside_scope();
+	if (!s)
+		return false;
+	if (s->host)
+		return true;
+	return s->watching && under_watched(dentry);
 }
 
 /* Starts a record for op on dentry in session. */
@@ -123,10 +185,10 @@ int BPF_KPROBE(handle_file_open, struct file *file)
 	__u8 one = 1;
 
 	sid = current_session();
-	if (!sid)
+	dentry = BPF_CORE_READ(file, f_path.dentry);
+	if (!wanted(sid, dentry))
 		return 0;
 
-	dentry = BPF_CORE_READ(file, f_path.dentry);
 	flags = BPF_CORE_READ(file, f_flags);
 	if ((flags & LEASH_O_ACCMODE) == 0) { /* O_RDONLY */
 		task = (struct task_struct *)bpf_get_current_task();
@@ -152,7 +214,9 @@ int BPF_KPROBE(handle_file_open, struct file *file)
  * file and checked its permission bits, so an open that fails with ENOENT
  * or EACCES never reaches it: `cat notes/hello.tx` on a missing file would
  * leave no trace. The syscall tracepoints see every open; entry keeps the
- * arguments by thread, exit reports the open if it failed. */
+ * arguments by thread, exit reports the open if it failed. There is no dentry
+ * to walk up from, so outside sessions a failed open is reported in the host
+ * scope only, not for the watched directories. */
 struct open_args {
 	__u64 filename; /* user pointer */
 	__s32 dfd;
@@ -177,7 +241,7 @@ static __always_inline int open_enter(__u64 filename, __s32 dfd, __u32 flags)
 	struct open_args a = { .filename = filename, .dfd = dfd, .flags = flags };
 	__u32 tid = (__u32)bpf_get_current_pid_tgid();
 
-	if (!current_session())
+	if (!current_session() && !host_scope())
 		return 0;
 	bpf_map_update_elem(&open_args, &tid, &a, BPF_ANY);
 	return 0;
@@ -223,7 +287,7 @@ static __always_inline int open_exit(long ret)
 	if (ret >= 0)
 		return 0;
 	sid = current_session();
-	if (!sid)
+	if (!sid && !host_scope())
 		return 0;
 
 	b = file_begin(sid, FILE_OPEN, NULL);
@@ -308,7 +372,7 @@ int BPF_KPROBE(handle_rename, const struct path *old_dir, struct dentry *old_den
 	struct file_buf *b;
 
 	sid = current_session();
-	if (!sid)
+	if (!wanted(sid, old_dentry) && !wanted(sid, new_dentry))
 		return 0;
 	b = file_begin(sid, FILE_RENAME, old_dentry);
 	if (!b)
@@ -327,7 +391,7 @@ int BPF_KPROBE(handle_unlink, const struct path *dir, struct dentry *dentry)
 	struct file_buf *b;
 
 	sid = current_session();
-	if (!sid)
+	if (!wanted(sid, dentry))
 		return 0;
 	b = file_begin(sid, FILE_UNLINK, dentry);
 	if (!b)
@@ -344,7 +408,7 @@ int BPF_KPROBE(handle_mkdir, const struct path *dir, struct dentry *dentry, umod
 	struct file_buf *b;
 
 	sid = current_session();
-	if (!sid)
+	if (!wanted(sid, dentry))
 		return 0;
 	b = file_begin(sid, FILE_MKDIR, dentry);
 	if (!b)
@@ -362,7 +426,7 @@ int BPF_KPROBE(handle_rmdir, const struct path *dir, struct dentry *dentry)
 	struct file_buf *b;
 
 	sid = current_session();
-	if (!sid)
+	if (!wanted(sid, dentry))
 		return 0;
 	b = file_begin(sid, FILE_RMDIR, dentry);
 	if (!b)
@@ -380,9 +444,9 @@ int BPF_KPROBE(handle_chmod, const struct path *path, umode_t mode)
 	struct file_buf *b;
 
 	sid = current_session();
-	if (!sid)
-		return 0;
 	dentry = BPF_CORE_READ(path, dentry);
+	if (!wanted(sid, dentry))
+		return 0;
 	b = file_begin(sid, FILE_CHMOD, dentry);
 	if (!b)
 		return 0;
@@ -402,7 +466,7 @@ int BPF_KPROBE(handle_link, struct dentry *old_dentry, const struct path *new_di
 	struct file_buf *b;
 
 	sid = current_session();
-	if (!sid)
+	if (!wanted(sid, old_dentry) && !wanted(sid, new_dentry))
 		return 0;
 	b = file_begin(sid, FILE_LINK, old_dentry);
 	if (!b)
@@ -426,7 +490,7 @@ int BPF_KPROBE(handle_symlink, const struct path *dir, struct dentry *dentry,
 	long n;
 
 	sid = current_session();
-	if (!sid)
+	if (!wanted(sid, dentry))
 		return 0;
 	b = file_begin(sid, FILE_SYMLINK, dentry);
 	if (!b)
