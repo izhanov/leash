@@ -1,0 +1,34 @@
+# kubectl apply -k deploy/k8s
+#
+# Set the image to the one in your registry:
+#   cd deploy/k8s && kustomize edit set image leashd=registry.example.com/leashd:v0.1.0
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: leash
+
+resources:
+- namespace.yaml
+- daemonset.yaml
+
+images:
+- name: leashd
+  newName: leashd
+  newTag: latest
+
+# The account's ingest key for LEASH_CLOUD. Better made outside of git:
+#   kubectl -n leash create secret generic leash-key --from-file=key=./key
+# secretGenerator:
+# - name: leash-key
+#   files:
+#   - key
+#   options:
+#     disableNameSuffixHash: true
+
+# Rules from a file for LEASH_POLICY. leashd reads the file again when it
+# changes, and the kubelet updates it when the ConfigMap does.
+# configMapGenerator:
+# - name: leash-policy
+#   files:
+#   - policy.yaml
+#   options:
+#     disableNameSuffixHash: true

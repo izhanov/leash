@@ -1,0 +1,128 @@
+# leashd on every node: one pod per node watches the whole host, the agents
+# in other pods included.
+#
+# What the pod needs from the node, and why:
+#   hostPID         the BPF programs know processes by their pid on the host:
+#                   leashd tells them its own and reads /proc for agents.
+#   hostNetwork     the node's hostname in what is sent to the collector, and
+#                   the node's connections in /proc/net at start.
+#   privileged      loading and attaching BPF programs, BPF LSM, reading the
+#                   environment of other users' processes.
+#   /sys/fs/bpf     the pins (D23): hooks and rules outlive a restart of the
+#                   pod. Must be bpffs on the node.
+#   /sys/kernel/security  whether BPF LSM is on; without it rules kill
+#                   instead of failing the call with EPERM.
+#   /sys/kernel/tracing  attaching to tracepoints.
+#   /etc/machine-id the node's id for the collector.
+#
+# Such a pod is root on its node: whoever can exec into it, start an
+# ephemeral container in it, or change the DaemonSet, the leash-key Secret
+# or the leash-policy ConfigMap can turn leash off ("leashd unpin") or take
+# the node. Give those rights in the leash namespace to cluster admins only.
+# The pod itself has no Kubernetes API token and listens on no port.
+# No roles are bound to it: leashd does not use the Kubernetes API.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: leashd
+  namespace: leash
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: leashd
+  namespace: leash
+  labels:
+    app.kubernetes.io/name: leashd
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: leashd
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: leashd
+    spec:
+      serviceAccountName: leashd
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      hostPID: true
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      # Every node, the tainted ones too: an agent can run on any of them.
+      tolerations:
+      - operator: Exists
+      priorityClassName: system-node-critical
+      terminationGracePeriodSeconds: 30
+      containers:
+      - name: leashd
+        image: leashd
+        imagePullPolicy: IfNotPresent
+        # Every flag can be set as LEASH_<FLAG>: see "leashd --help".
+        env:
+        - name: LEASH_TRACK
+          value: claude
+        # Send agent sessions to a collector; the key is in the leash-key
+        # Secret (kustomization.yaml).
+        # - name: LEASH_CLOUD
+        #   value: ingest.example.com:443
+        # Rules from a file instead of the collector: see policy in
+        # kustomization.yaml.
+        # - name: LEASH_POLICY
+        #   value: /etc/leash-policy/policy.yaml
+        securityContext:
+          privileged: true
+          runAsUser: 0
+          readOnlyRootFilesystem: true
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 512Mi
+        volumeMounts:
+        - name: bpffs
+          mountPath: /sys/fs/bpf
+        - name: securityfs
+          mountPath: /sys/kernel/security
+          readOnly: true
+        - name: tracefs
+          mountPath: /sys/kernel/tracing
+        - name: machine-id
+          mountPath: /etc/machine-id
+          readOnly: true
+        - name: key
+          mountPath: /etc/leash
+          readOnly: true
+        # - name: policy
+        #   mountPath: /etc/leash-policy
+        #   readOnly: true
+      volumes:
+      - name: bpffs
+        hostPath:
+          path: /sys/fs/bpf
+          type: Directory
+      - name: securityfs
+        hostPath:
+          path: /sys/kernel/security
+          type: Directory
+      - name: tracefs
+        hostPath:
+          path: /sys/kernel/tracing
+          type: Directory
+      - name: machine-id
+        hostPath:
+          path: /etc/machine-id
+          type: File
+      - name: key
+        secret:
+          secretName: leash-key
+          optional: true
+      # - name: policy
+      #   configMap:
+      #     name: leash-policy

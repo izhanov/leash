@@ -14,11 +14,11 @@
 
 | Шаг | Состояние | Что есть | Чего нет |
 |---|---|---|---|
-| 0. Фундамент | почти | Lima-VM (6.8 и 5.15), `bpf2go` под amd64 и arm64, protobuf через `buf`, CI: тесты от root на ядре раннера (x86-64), сверка BPF-объектов и protobuf-кода с исходниками | `cmd/leash` (CLI), `leash probe`, матрица ядер в CI (vimto), arm-раннер |
+| 0. Фундамент | почти | Dev-контейнер (`make docker-<цель>`), `bpf2go` под amd64 и arm64, protobuf через `buf`, CI: тесты от root на ядре раннера (x86-64), сверка BPF-объектов и protobuf-кода с исходниками | `cmd/leash` (CLI), `leash probe`, матрица ядер в CI (vimto), arm-раннер |
 | 1. Процессы и действия | да | exec/fork/exit, сессии с наследованием в ядре, файловые события, connect, `session_id` в каждом событии | `leash run`, `leash trace` |
 | 2. Политики и enforce | частично | Запрет чтения и записи по путям (файл, папка, маски с `*` и `**`), `audit`/`enforce`, BPF LSM (`EPERM`) и SIGKILL, правила переживают перезапуск leashd (D23), источник правил: leash-cloud или YAML-файл | Правила на бинарники и сеть, правила на отдельного агента (D19), `PolicyService` и `leash policy`, HASH_OF_MAPS по agent_id |
 | 3. Автодетект и TLS | частично | Детект по connect к LLM-адресам и по переменным окружения (`*_BASE_URL`), подхват уже запущенных потомков | DNS-кэш, TLS uprobes, разбор HTTP/SSE, корреляция intent ↔ action |
-| 4. Медленный путь, приватность, экспорт, деплой | частично | Экспорт сессий в collector по gRPC с редакцией, классификация событий (workspace, vcs, system…) и свёртка шума | CEL, цепочки, fanotify, OTLP, k8s-обогащение, Helm, systemd unit |
+| 4. Медленный путь, приватность, экспорт, деплой | частично | Экспорт сессий в collector по gRPC с редакцией, классификация событий (workspace, vcs, system…) и свёртка шума, образ и DaemonSet (`deploy/k8s`) | CEL, цепочки, fanotify, OTLP, k8s-обогащение, правила на файлы внутри подов, Helm, systemd unit |
 | 5. Hardening и демо | частично | Самозащита leash от сессий (хуки, pins, ключ, процесс, диски и память машины), живые попытки агента обойти запрет и закрытые после них дыры | Замеры overhead, нагрузка на 100 агентов, демо с prompt injection |
 | После MVP | начато | leash-cloud: хосты, сессии деревом, изменённые файлы, сеть, правила из панели со статусом на каждом хосте | TLS для Node/Bun, HTTP/2, microVM |
 
@@ -105,7 +105,7 @@ YAML-политики с enforce. leash отличается динамичес�
 | D11 | Ресурсы | Соло, 6–8 недель на MVP |
 | D12 | Имя и место | `leash`, `~/evilmartians/leash` |
 | D13 | Лицензии | Userspace Apache-2.0, eBPF-код Dual BSD/GPL (нужно для GPL-only helpers) |
-| D14 | Dev-окружение | Lima на arm64-маке: `leash-dev` (Ubuntu 24.04, 6.8) + `leash-515` (Ubuntu 22.04, 5.15); x86_64 проверяем в CI |
+| D14 | Dev-окружение | Контейнер на ядре Docker-VM мака (стадия `dev` в `Dockerfile`, `make docker-<цель>`); x86_64 проверяем в CI. Lima-VM (6.8 и 5.15) убраны |
 | D15 | Module path | `github.com/izhanov/leash` |
 | D16 | Бинарники | `leashd` (привилегированный демон-сенсор) + `leash` (CLI, клиент по gRPC через unix socket) |
 | D17 | Схема событий | protobuf с первого дня (`api/v1`), gRPC между `leash` и `leashd`, позже тот же контракт для control plane |
@@ -462,7 +462,7 @@ VM, тысячи в секунду под сборкой. Поэтому фай�
 cmd/leashd/  cmd/leash/  api/v1/ (proto + сгенерированный код)
 bpf/{headers/,common.h,*.bpf.c}
 internal/{loader,sensor,session,llm,correlate,policy,export,server}
-deploy/{lima,helm,systemd}  test/vm/  docs/  Makefile
+deploy/{k8s,helm,systemd}  test/vm/  docs/  Makefile
 ```
 
 **Тесты:** unit (без root, на маке тоже); BPF-интеграционные в VM

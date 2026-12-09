@@ -1,7 +1,0 @@
-# Compat VM: Ubuntu 22.04, kernel 5.15 (no fentry on arm64, exercises kprobe fallback).
-#   limactl start --name=leash-515 deploy/lima/leash-515.yaml
-minimumLimaVersion: 2.0.0
-
-base:
-- template:_images/ubuntu-22.04
-- ./common.yaml

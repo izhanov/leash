@@ -1,0 +1,8 @@
+.git
+bin
+captures
+docs
+deploy
+*.test
+*.out
+.DS_Store

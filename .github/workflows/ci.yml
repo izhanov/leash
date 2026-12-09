@@ -8,8 +8,8 @@ on:
 jobs:
   test:
     # The runner is a VM with its own kernel and root: enough to load the
-    # BPF programs and run the tests against them. It is x86-64, which the
-    # arm64 development VMs do not cover.
+    # BPF programs and run the tests against them. It is x86-64, which an
+    # arm64 Mac does not cover.
     runs-on: ubuntu-24.04
 
     steps:
@@ -61,7 +61,7 @@ jobs:
             go.sum
             tools/go.sum
 
-      # The compiler of the development VMs (deploy/lima/provision.sh):
+      # The compiler of the dev container (the dev stage of the Dockerfile):
       # another version may lay the same programs out differently.
       - name: Install clang
         run: |
@@ -79,7 +79,30 @@ jobs:
         run: |
           git status --short
           test -z "$(git status --porcelain)" || {
-            echo "::error::Generated files are not what their sources make: run 'make vm-generate' and commit the result"
+            echo "::error::Generated files are not what their sources make: run 'make docker-generate' and commit the result"
             git diff --stat
             exit 1
           }
+
+  image:
+    # The daemon's image for deploy/k8s builds, for both architectures.
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
