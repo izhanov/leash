@@ -19,6 +19,31 @@ make build            # cross-compile bin/leashd for linux
 
 Any Makefile target runs this way as `make docker-<target>`.
 
+## Protecting leash itself
+
+`--protect` is on by default. It keeps the processes of agent sessions,
+root included, from undoing leash:
+
+- reading or changing its own files: the pins in `--pin`, the rules file
+  of `--policy`, the key of `--cloud-key-file`, `/etc/leash` and the leashd
+  binary;
+- `bpf(2)`: loading programs, reading or changing maps and links;
+- signals to leashd;
+- ptrace and `/proc/<pid>/mem` of processes outside their own session;
+- raw disks and the memory of the machine (`/dev/mem`, `/dev/kmem`,
+  `/dev/port`), which go past every rule on files;
+- unmounting bpffs, loading kernel modules and kexec images.
+
+Only agent sessions are held back: an admin on the host, or whoever can
+exec into the leashd pod, is not. With BPF LSM the attempt fails with
+`EPERM`. Without it only the file rules work, and by killing the process
+after the fact; `bpf(2)`, signals and raw disks are not stopped, and
+leashd says so in its log at start. `--protect=false` turns all of it off.
+
+To check it on a host, run the `leash-protect-check` skill in Claude Code
+there: the session is an agent session, and the skill tries each of these
+and reports what was stopped.
+
 ## Kubernetes
 
 leashd runs as a DaemonSet: one privileged pod per node, with the host's
