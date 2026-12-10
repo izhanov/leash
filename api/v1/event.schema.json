@@ -1,0 +1,280 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/izhanov/leash/api/v1/event.schema.json",
+  "title": "leashd Event",
+  "description": "One newline-delimited JSON (JSONL) event emitted by leashd to stdout (internal/sensor/event.go). Exactly one payload object (exec, fork, exit, file, connect, or summary) is present, matching the type field.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "time",
+    "type",
+    "pid",
+    "tid",
+    "ppid",
+    "uid",
+    "cgroup_id",
+    "comm"
+  ],
+  "properties": {
+    "time": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339 timestamp of the event."
+    },
+    "type": {
+      "type": "string",
+      "enum": ["exec", "fork", "exit", "file", "connect", "summary"],
+      "description": "Event kind; corresponds to the populated payload field."
+    },
+    "pid": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Host process ID."
+    },
+    "tid": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Host thread ID."
+    },
+    "ppid": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Parent process ID."
+    },
+    "uid": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "User ID of the process."
+    },
+    "cgroup_id": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Kernel cgroup v2 inode ID."
+    },
+    "comm": {
+      "type": "string",
+      "description": "Process comm name (up to 15 bytes from the kernel)."
+    },
+    "session": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$",
+      "description": "Agent session ID encoded as 16 lowercase hex characters (omitted when not part of a tracked agent session)."
+    },
+    "class": {
+      "type": "string",
+      "enum": ["system", "toolchain", "vcs", "agent_internal", "workspace"],
+      "description": "Classification of the event relative to the agent's work."
+    },
+    "sensitive": {
+      "type": "boolean",
+      "description": "True when the event touched secrets, regardless of class."
+    },
+    "exec": { "$ref": "#/$defs/Exec" },
+    "fork": { "$ref": "#/$defs/Fork" },
+    "exit": { "$ref": "#/$defs/Exit" },
+    "file": { "$ref": "#/$defs/File" },
+    "connect": { "$ref": "#/$defs/Connect" },
+    "summary": { "$ref": "#/$defs/Summary" }
+  },
+  "$defs": {
+    "Exec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["filename", "args"],
+      "properties": {
+        "filename": {
+          "type": "string",
+          "description": "Executed binary path."
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Command-line arguments (secret values are redacted when exported)."
+        },
+        "args_truncated": {
+          "type": "boolean",
+          "description": "True when args holds only a prefix of argv."
+        },
+        "args_size": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Full argv size in bytes when args_truncated is true."
+        }
+      }
+    },
+    "Fork": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["child_pid"],
+      "properties": {
+        "child_pid": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "PID of the newly forked child process."
+        }
+      }
+    },
+    "Exit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "type": "integer",
+          "description": "Exit status code."
+        },
+        "signal": {
+          "type": "integer",
+          "description": "Terminating signal number, if killed by a signal."
+        },
+        "core_dump": {
+          "type": "boolean",
+          "description": "True if the process produced a core dump."
+        }
+      }
+    },
+    "File": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "path"],
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": [
+            "open",
+            "rename",
+            "unlink",
+            "mkdir",
+            "rmdir",
+            "chmod",
+            "link",
+            "symlink",
+            "write",
+            "scan",
+            "create",
+            "truncate",
+            "socket"
+          ],
+          "description": "File operation (write and scan are folded by leashd; create, truncate, and socket are emitted when policy is active)."
+        },
+        "path": {
+          "type": "string",
+          "description": "Absolute path of the file or directory."
+        },
+        "path_truncated": {
+          "type": "boolean",
+          "description": "True if leading path components were truncated."
+        },
+        "target": {
+          "type": "string",
+          "description": "Destination path for rename/link, or symlink target contents."
+        },
+        "target_truncated": {
+          "type": "boolean"
+        },
+        "flags": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "open(2) O_* flags or renameat2(2) RENAME_* flags."
+        },
+        "mode": {
+          "type": "string",
+          "description": "Octal permission bits for mkdir and chmod."
+        },
+        "dev": {
+          "type": "string",
+          "description": "Device major:minor (empty for failed opens)."
+        },
+        "error": {
+          "type": "string",
+          "description": "Errno name (e.g. ENOENT) when an open failed."
+        },
+        "ino": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Inode number (0 when the file does not exist yet)."
+        },
+        "via": {
+          "type": "string",
+          "description": "Temporary file path renamed over path for folded write events."
+        },
+        "folded": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of raw events represented by a folded write or scan."
+        },
+        "policy": { "$ref": "#/$defs/Policy" }
+      }
+    },
+    "Policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "verdict", "access"],
+      "properties": {
+        "rule": {
+          "type": "string",
+          "description": "Name of the matched rule."
+        },
+        "rule_id": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Collector rule ID (omitted/0 for rules from a local file)."
+        },
+        "verdict": {
+          "type": "string",
+          "enum": ["audit", "denied", "killed"],
+          "description": "audit: allowed and logged; denied: blocked with EPERM (BPF LSM); killed: process sent SIGKILL after the fact."
+        },
+        "access": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["read", "write"]
+          },
+          "minItems": 1,
+          "description": "Requested access types matched by the rule."
+        }
+      }
+    },
+    "Connect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["addr", "port"],
+      "properties": {
+        "addr": {
+          "type": "string",
+          "description": "Destination IPv4 or IPv6 address."
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535,
+          "description": "Destination TCP/UDP port."
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "Matched LLM API host:port, if any."
+        },
+        "detected": {
+          "type": "boolean",
+          "description": "True if this connection identified the agent and started its session."
+        }
+      }
+    },
+    "Summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hidden"],
+      "properties": {
+        "hidden": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "description": "Count of omitted events per class since the previous summary."
+        }
+      }
+    }
+  }
+}

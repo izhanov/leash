@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/izhanov/leash/api/v1/policy.schema.json",
+  "title": "leashd Policy File",
+  "description": "Local YAML rules file loaded by leashd via --policy / LEASH_POLICY (internal/policy/policy.go). Where two rules match the same path, the first rule wins.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["rules"],
+  "properties": {
+    "rules": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/Rule" },
+      "description": "Ordered list of access rules applied to all tracked agent sessions."
+    }
+  },
+  "$defs": {
+    "Rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "deny", "paths"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique human-readable name of the rule."
+        },
+        "deny": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["read", "write"]
+          },
+          "description": "Operations to restrict: read, write, or both."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["enforce", "audit"],
+          "default": "enforce",
+          "description": "enforce stops the action (EPERM with BPF LSM, else SIGKILL); audit allows it and marks the event."
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^/"
+          },
+          "description": "Absolute file or directory paths. A directory covers everything below it. Glob patterns (*, ?, [], **) are supported."
+        }
+      }
+    }
+  }
+}

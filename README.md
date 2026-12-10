@@ -130,3 +130,11 @@ node, for example from a privileged debug pod with `/sys/fs/bpf` mounted.
 
 Rule paths resolve in the leashd container, so for now they cover files of
 the node and of leashd, not those inside other pods' containers.
+
+## API Contracts & Custom Collector / Admin UI
+
+All integration contracts live in [api/v1/](api/v1/README.md):
+
+- [api/v1/ingest.proto](api/v1/ingest.proto) — gRPC contract between `leashd` and any collector/admin backend (`Push`, `GetPolicy`).
+- [api/v1/event.schema.json](api/v1/event.schema.json) — JSON Schema for `leashd` JSONL events on `stdout`.
+- [api/v1/policy.schema.json](api/v1/policy.schema.json) — JSON Schema for local `policy.yaml` files.
