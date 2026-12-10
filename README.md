@@ -4,7 +4,7 @@ eBPF sensor that watches what AI agents do on a Linux host: the processes they
 spawn, the files they touch, the connections they open, and the LLM calls behind
 those actions.
 
-Status: early development. See [docs/PLAN.md](docs/PLAN.md).
+Status: early development.
 
 ## Development
 
