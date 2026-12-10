@@ -10,10 +10,11 @@ VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo de
 IMAGE     ?= leashd:$(VERSION)
 DEV_IMAGE ?= leash-dev
 BIN       := bin
+DIST      := dist
 LDFLAGS   := -s -w -X main.version=$(VERSION)
 GOBUILD   := CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) go build -ldflags '$(LDFLAGS)'
 
-.PHONY: all generate gen-bpf gen-proto build test vmtest lint clean image dev-image
+.PHONY: all generate gen-bpf gen-proto build bundle test vmtest lint clean image dev-image
 
 all: build
 
@@ -28,6 +29,18 @@ gen-proto:
 build:
 	$(GOBUILD) -o $(BIN)/leashd ./cmd/leashd
 
+# Self-contained Linux tarball (binary + systemd unit, env template, install.sh).
+# For another architecture: make bundle GOARCH=amd64
+BUNDLE := leashd-$(VERSION)-linux-$(GOARCH)
+bundle: build
+	@rm -rf $(DIST)/$(BUNDLE) $(DIST)/$(BUNDLE).tar.gz
+	@mkdir -p $(DIST)/$(BUNDLE)
+	@cp $(BIN)/leashd deploy/systemd/leashd.service deploy/systemd/leashd.env deploy/systemd/install.sh $(DIST)/$(BUNDLE)/
+	@chmod 0755 $(DIST)/$(BUNDLE)/leashd $(DIST)/$(BUNDLE)/install.sh
+	COPYFILE_DISABLE=1 tar -C $(DIST) -czf $(DIST)/$(BUNDLE).tar.gz $(BUNDLE)
+	@rm -rf $(DIST)/$(BUNDLE)
+	@echo "built $(DIST)/$(BUNDLE).tar.gz"
+
 test:
 	go test ./...
 
@@ -39,7 +52,7 @@ lint:
 	go vet ./...
 
 clean:
-	rm -rf $(BIN)
+	rm -rf $(BIN) $(DIST)
 
 # The daemon's image, for deploy/k8s. For another architecture or a
 # registry: make image IMAGE=registry.example.com/leashd:v0.1.0 PLATFORM=linux/amd64

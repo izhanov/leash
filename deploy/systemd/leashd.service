@@ -1,0 +1,21 @@
+[Unit]
+Description=leashd eBPF sensor for AI agents
+Documentation=https://github.com/izhanov/leash
+After=local-fs.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+ExecStart=/usr/local/bin/leashd
+EnvironmentFile=-/etc/leash/leashd.env
+Restart=always
+RestartSec=2
+TimeoutStopSec=30
+LimitMEMLOCK=infinity
+OOMScoreAdjust=-900
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=leashd
+
+[Install]
+WantedBy=multi-user.target

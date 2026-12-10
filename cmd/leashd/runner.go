@@ -94,6 +94,7 @@ func (r *runner) run(ctx context.Context) error {
 	r.stopExport = startExport(r.cfg, r.exp)
 
 	close(r.ready)
+	sdNotify("READY=1")
 	return r.sensor.Run(ctx, r.handle)
 }
 
@@ -114,6 +115,7 @@ func (r *runner) handle(ev sensor.Event) {
 // and only then the sensor and the hooks are closed. Pinned hooks and
 // their rules stay in the kernel.
 func (r *runner) shutdown() {
+	sdNotify("STOPPING=1")
 	if r.sensor != nil {
 		r.pipe.Close()
 		r.stopExport()

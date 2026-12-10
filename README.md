@@ -44,6 +44,50 @@ To check it on a host, run the `leash-protect-check` skill in Claude Code
 there: the session is an agent session, and the skill tries each of these
 and reports what was stopped.
 
+## Linux (systemd)
+
+To ship a self-contained bundle (static Linux binary, systemd unit, config
+template, and installer):
+
+```sh
+make bundle GOARCH=amd64   # or GOARCH=arm64
+```
+
+Copy the archive from `dist/` to the target Linux host, unpack it, and run:
+
+```sh
+tar -xzf leashd-*-linux-*.tar.gz
+cd leashd-*-linux-*
+sudo ./install.sh
+```
+
+This installs `/usr/local/bin/leashd`, `/etc/systemd/system/leashd.service`,
+and `/etc/leash/leashd.env`, then enables and starts the service. Because
+`leashd` implements `sd_notify`, `systemctl start leashd` waits until the BPF
+hooks and rules are loaded.
+
+Configure flags as `LEASH_<FLAG>` variables in `/etc/leash/leashd.env` (see
+[deploy/systemd/leashd.env](deploy/systemd/leashd.env) and `leashd --help`).
+For a collector, put the ingest key in `/etc/leash/key` (`chmod 600`) and set
+`LEASH_CLOUD`, then restart:
+
+```sh
+sudo systemctl restart leashd
+sudo systemctl status leashd
+journalctl -u leashd -f
+```
+
+The host needs kernel BTF (`/sys/kernel/btf/vmlinux`) and bpffs mounted at
+`/sys/fs/bpf`. As in Kubernetes, hooks and rules stay pinned in
+`/sys/fs/bpf/leash` across restarts so updates leave no gap. To remove leashd
+and detach all hooks cleanly:
+
+```sh
+sudo ./install.sh --uninstall
+```
+
+(Or manually: `sudo systemctl disable --now leashd && sudo leashd unpin`.)
+
 ## Kubernetes
 
 leashd runs as a DaemonSet: one privileged pod per node, with the host's
